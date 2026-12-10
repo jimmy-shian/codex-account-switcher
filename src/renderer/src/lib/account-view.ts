@@ -35,7 +35,7 @@ export function statusPill(status: SavedAccount['status'], t: TFn): { cls: strin
     case 'no_quota':
       return { cls: 'pill pill-warn', text: t('无额度数据') }
     case 'app_server_failed':
-      return { cls: 'pill pill-bad', text: t('app-server 失败') }
+      return { cls: 'pill pill-warn', text: t('app-server 失败') }
     case 'snapshot_corrupt':
       return { cls: 'pill pill-bad', text: t('快照损坏') }
     default:

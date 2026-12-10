@@ -18,7 +18,6 @@ import { cleanErrorMessage, countByQuotaFilter, importSummaryText, matchesQuotaF
 import type { DeleteTarget, QuotaFilterValue, SortConfig, SortField, WarmupConfirmTarget } from './types'
 import type { ListResult } from './vite-env'
 
-const AUTO_REFRESH_MS = 5 * 60 * 1000
 const WARMUP_CONFIRM_SECONDS = 3
 
 export default function App() {
@@ -38,7 +37,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [quotaViewMode, setQuotaViewMode] = useState<QuotaViewMode>('both')
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
-  const initialLoadDoneRef = useRef(false)
+  const loginPendingRef = useRef(false)
 
   const t = useTranslate(locale)
   const { toasts, showToast, showError } = useToast()
@@ -116,56 +115,23 @@ export default function App() {
     setActiveId(r.activeAccountId)
   }, [])
 
-  const reload = useCallback(async () => {
-    const r = await window.codexSwitcher.listAccounts()
-    applyListState(r)
-    return r
-  }, [applyListState])
-
-  const runAutoRefresh = useCallback(
-    async (opts: { showErrorToast: boolean; showSuccessToast: boolean }) => {
-      const operationId = quota.enter({ mode: 'all' })
-      if (operationId == null) return
-      try {
-        const r = await window.codexSwitcher.refreshAll()
-        if (!quota.isActive(operationId)) return
-        applyListState(r)
-        setLiveInfo(null)
-        if (opts.showSuccessToast) showToast(t('已加载并完成额度刷新'))
-      } catch (e) {
-        if (opts.showErrorToast && quota.isActive(operationId)) showError(e)
-      } finally {
-        quota.exit(operationId)
-      }
-    },
-    [applyListState, quota, showError, showToast, t]
-  )
-
   useEffect(() => {
-    if (initialLoadDoneRef.current) return
-    initialLoadDoneRef.current = true
-    void (async () => {
+    let disposed = false
+    const loadAccounts = async () => {
       try {
-        const r = await reload()
-        if (r.accounts.length > 0) {
-          await runAutoRefresh({ showErrorToast: true, showSuccessToast: true })
-        } else {
-          showToast(t('已加载列表（暂无账号）'))
-        }
+        const list = await window.codexSwitcher.listAccounts()
+        if (!disposed) applyListState(list)
       } catch (e) {
-        showError(e)
+        if (!disposed) showError(e)
       }
-    })()
-  }, [reload, runAutoRefresh, showError, showToast, t])
-
-  useEffect(() => {
-    if (accounts.length === 0) return
-    const timer = window.setInterval(() => {
-      if (loginInProgress || quota.running()) return
-      void runAutoRefresh({ showErrorToast: false, showSuccessToast: false })
-    }, AUTO_REFRESH_MS)
-    return () => window.clearInterval(timer)
-  }, [accounts.length, loginInProgress, quota, runAutoRefresh])
+    }
+    const stopListening = window.codexSwitcher.onAccountsUpdated(loadAccounts)
+    void loadAccounts()
+    return () => {
+      disposed = true
+      stopListening()
+    }
+  }, [applyListState, showError])
 
   useEffect(() => {
     if (!warmupConfirm) return
@@ -242,17 +208,20 @@ export default function App() {
     }
   }
 
-  const onAdd = async () => {
+  const onLogin = async (accountId?: string) => {
+    if (loginPendingRef.current) return
+    loginPendingRef.current = true
     setLoginInProgress(true)
     try {
-      const r = await window.codexSwitcher.addViaLogin('embedded')
+      const r = await window.codexSwitcher.addViaLogin('embedded', accountId)
       applyListState(r)
-      showToast(t('账号已添加'))
+      showToast(t(accountId ? '账号已重新登录' : '账号已添加'))
     } catch (e) {
       const msg = cleanErrorMessage(e instanceof Error ? e.message : String(e))
       if (msg === '已取消登录') showToast(t('已取消登录'))
       else if (msg !== '已取消') showToast(t(msg))
     } finally {
+      loginPendingRef.current = false
       setLoginInProgress(false)
     }
   }
@@ -337,6 +306,7 @@ export default function App() {
       try {
         const r = await window.codexSwitcher.switchAccount(id)
         applyListState(r)
+        if (!r.success) throw new Error(r.warning)
         showToast(`${t('已切换。')}${t(r.warning)}`)
         // 切换账号后触发一鍵重啟 Codex，让新账号生效
         try {
@@ -472,7 +442,7 @@ export default function App() {
   const onToggleCodexCb = useCallback(() => void onToggleCodex(), [onToggleCodex])
 
   onImportLiveRef.current = () => void onImportLive()
-  onAddRef.current = () => void onAdd()
+  onAddRef.current = () => void onLogin()
 
   return (
     <div className="app">
@@ -483,7 +453,7 @@ export default function App() {
         t={t}
         onChangeFilter={setQuotaFilter}
         onOpenSettings={() => setSettingsOpen(true)}
-        onAdd={() => void onAdd()}
+        onAdd={() => void onLogin()}
         onImportLive={() => void onImportLive()}
         onWarmup={() => setWarmupConfirm({ mode: 'batch' })}
       />
@@ -523,6 +493,8 @@ export default function App() {
             t={t}
             onSort={onSort}
             onSwitch={onSwitchCb}
+            loginInProgress={loginInProgress}
+            onRelogin={(id) => void onLogin(id)}
             onOpenCodexWindow={onOpenCodexWindowCb}
             onRefreshRow={onRefreshRowCb}
             onWarmupRow={onWarmupRowCb}

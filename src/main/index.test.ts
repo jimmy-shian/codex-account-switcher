@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   windows: [] as any[],
   createTray: vi.fn(),
   destroyTray: vi.fn(),
+  refreshAutomatically: vi.fn(async () => false),
   refreshAll: vi.fn(async () => [])
 }))
 
@@ -28,7 +29,7 @@ vi.mock('electron', async () => {
       focus = vi.fn()
       loadFile = vi.fn()
       loadURL = vi.fn()
-      webContents = { openDevTools: vi.fn() }
+      webContents = { openDevTools: vi.fn(), send: vi.fn() }
       constructor() {
         super()
         mocks.windows.push(this)
@@ -43,6 +44,7 @@ vi.mock('electron', async () => {
 vi.mock('./account-service', () => ({
   AccountService: class {
     refreshAll = mocks.refreshAll
+    refreshAutomatically = mocks.refreshAutomatically
   }
 }))
 vi.mock('./codex-process', () => ({}))
@@ -70,6 +72,7 @@ describe('main process lifecycle', () => {
       return mocks.app
     })
     mocks.app.requestSingleInstanceLock.mockReturnValue(true)
+    mocks.refreshAutomatically.mockResolvedValue(false)
     mocks.windows.length = 0
     originalExitListeners = process.listeners('exit')
     vi.stubEnv('CODEX_DEBUG_REFRESH_ALL', '')
@@ -117,6 +120,23 @@ describe('main process lifecycle', () => {
     events.emit('second-instance')
     expect(mocks.windows).toHaveLength(2)
     expect(mocks.createTray).toHaveBeenCalledOnce()
+  })
+
+  it('refreshes quotas while the tray window is hibernated', async () => {
+    mocks.refreshAutomatically.mockResolvedValue(true)
+    await boot()
+    const win = mocks.windows[0]
+    expect(mocks.refreshAutomatically).toHaveBeenCalledOnce()
+    expect(win.webContents.send).toHaveBeenCalledWith('accounts:updated')
+
+    win.isDestroyed.mockReturnValue(true)
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(mocks.refreshAutomatically).toHaveBeenCalledTimes(2)
+    expect(win.webContents.send).toHaveBeenCalledOnce()
+
+    events.emit('before-quit')
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(mocks.refreshAutomatically).toHaveBeenCalledTimes(2)
   })
 
   it('removes the tray before quitting and has an exit fallback', async () => {

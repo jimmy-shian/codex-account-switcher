@@ -44,11 +44,13 @@ const service = new AccountService()
 
 /** 縮到系統列後多久銷毀視窗進入休眠；期間內再開是瞬時的，超過後喚醒約需 1 秒 */
 const HIBERNATE_DELAY_MS = 10_000
+const AUTO_REFRESH_MS = 5 * 60_000
 
 let mainWindow: BrowserWindow | null = null
 let mainWindowReady = false
 let quitting = false
 let hibernateTimer: NodeJS.Timeout | null = null
+let autoRefreshTimer: NodeJS.Timeout | null = null
 
 function cancelHibernate(): void {
   if (hibernateTimer != null) {
@@ -95,6 +97,8 @@ function isDebugRefreshAllMode(): boolean {
 function isDebugMode(): boolean {
   return isDebugWarmupMode() || isDebugRefreshAllMode()
 }
+
+
 
 async function runDebugModeIfNeeded(): Promise<boolean> {
   if (isDebugRefreshAllMode()) {
@@ -257,12 +261,30 @@ function createWindow(): void {
   }
 }
 
+function notifyAccountsUpdated(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('accounts:updated')
+}
+
+async function runAutomaticRefresh(): Promise<void> {
+  try {
+    if (await service.refreshAutomatically()) notifyAccountsUpdated()
+  } catch (error) {
+    process.stderr.write(`Automatic quota refresh failed: ${error instanceof Error ? error.message : String(error)}\n`)
+  }
+}
+
 function registerIpc(): void {
   ipcMain.handle('accounts:list', () => service.listAccounts())
 
-  ipcMain.handle('accounts:addViaLogin', async (_e, mode?: unknown) => {
+  ipcMain.handle('accounts:addViaLogin', async (_e, mode?: unknown, accountId?: unknown) => {
     const normalized = mode === 'external' || mode === 'device' ? mode : 'embedded'
-    await service.addViaLogin(normalized)
+    if (accountId !== undefined && (typeof accountId !== 'string' || !accountId)) {
+      throw new Error(mainText('未找到账号'))
+    }
+    const account = await service.addViaLogin(normalized, accountId)
+    setImmediate(() => {
+      void service.refreshOne(account.id).then(notifyAccountsUpdated).catch(() => {})
+    })
     return service.listAccounts()
   })
 
@@ -454,6 +476,8 @@ function startApp(): void {
       registerIpc()
       createWindow()
       createTray({ showMainWindow, quitApp })
+      autoRefreshTimer = setInterval(() => void runAutomaticRefresh(), AUTO_REFRESH_MS)
+      void runAutomaticRefresh()
       app.on('activate', () => {
         showMainWindow()
       })
@@ -478,6 +502,7 @@ if (isDebugMode()) {
 
 app.on('before-quit', () => {
   quitting = true
+  if (autoRefreshTimer) clearInterval(autoRefreshTimer)
   cancelHibernate()
   destroyTray()
 })

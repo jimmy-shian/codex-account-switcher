@@ -1,5 +1,6 @@
 import { safeStorage } from 'electron'
 import fs from 'fs'
+import { atomicWriteFile } from './auth-atomic'
 
 export function encryptAuthSnapshot(plainUtf8: string): Buffer {
   if (!safeStorage.isEncryptionAvailable()) {
@@ -17,7 +18,7 @@ export function decryptAuthSnapshot(buf: Buffer): string {
 
 export function writeEncryptedBlob(filePath: string, plainUtf8: string): void {
   const enc = encryptAuthSnapshot(plainUtf8)
-  fs.writeFileSync(filePath, enc)
+  atomicWriteFile(filePath, enc)
 }
 
 export function readEncryptedBlob(filePath: string): string {

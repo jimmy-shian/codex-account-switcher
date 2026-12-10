@@ -16,6 +16,7 @@ type JsonRpcResponse = {
 }
 
 type NotifyHandler = (params: unknown) => void
+type LoginCompletion = { loginId?: string | null; success?: boolean; error?: string | null }
 
 type SpawnTarget = {
   command: string
@@ -94,7 +95,8 @@ export class CodexRpcClient {
     }
   >()
   private notifyHandlers = new Map<string, Set<NotifyHandler>>()
-  private loginWaitAbort: (() => void) | null = null
+  private loginWaitAbort: ((error: Error) => void) | null = null
+  private earlyLoginCompletion: LoginCompletion | null = null
 
   constructor(
     private readonly codexExe: string,
@@ -202,7 +204,8 @@ export class CodexRpcClient {
     this.proc = this.createChild()
     this.proc.stderr?.on('data', (c: Buffer) => this.appendStderr(c))
     this.proc.on('error', (err) => {
-      this.rejectAllPending(err instanceof Error ? err : new Error(String(err)))
+      this.loginWaitAbort?.(err)
+      this.rejectAllPending(err)
     })
     this.proc.on('exit', (code, signal) => {
       const hint = this.getLastStderrHint()
@@ -210,7 +213,9 @@ export class CodexRpcClient {
         hint.length > 0
           ? `codex app-server 退出 code=${code} signal=${signal}\n--- stderr ---\n${hint}`
           : `codex app-server 退出 code=${code} signal=${signal}`
-      this.rejectAllPending(new Error(msg))
+      const error = new Error(msg)
+      this.loginWaitAbort?.(error)
+      this.rejectAllPending(error)
     })
     this.rl = readline.createInterface({ input: this.proc.stdout })
     this.rl.on('line', (line) => this.dispatchLine(line))
@@ -255,6 +260,9 @@ export class CodexRpcClient {
       const method = msg.method
       const params = msg.params
       const set = this.notifyHandlers.get(method)
+      if (method === 'account/login/completed' && !this.loginWaitAbort) {
+        this.earlyLoginCompletion = asRecord(params) as LoginCompletion | null
+      }
       if (set) {
         for (const fn of set) {
           try {
@@ -349,6 +357,9 @@ export class CodexRpcClient {
   }
 
   waitLoginCompleted(loginId: string, timeoutMs: number): Promise<{ success: boolean; error: string | null }> {
+    const early = this.earlyLoginCompletion
+    this.earlyLoginCompletion = null
+    if (early?.loginId === loginId) return Promise.resolve({ success: !!early.success, error: early.error ?? null })
     return new Promise((resolve, reject) => {
       let to: ReturnType<typeof setTimeout> | undefined
       let offNotify: (() => void) | undefined
@@ -358,10 +369,10 @@ export class CodexRpcClient {
         to = undefined
         offNotify = undefined
       }
-      this.loginWaitAbort = () => {
+      this.loginWaitAbort = (error) => {
         this.loginWaitAbort = null
         cleanup()
-        reject(new Error('已取消登录'))
+        reject(error)
       }
       to = setTimeout(() => {
         this.loginWaitAbort = null
@@ -369,8 +380,8 @@ export class CodexRpcClient {
         reject(new Error('登录超时'))
       }, timeoutMs)
       offNotify = this.onNotify('account/login/completed', (params) => {
-        const p = params as { loginId?: string | null; success?: boolean; error?: string | null }
-        if (p.loginId !== loginId) return
+        const p = params as LoginCompletion | null
+        if (p?.loginId !== loginId) return
         this.loginWaitAbort = null
         cleanup()
         resolve({ success: !!p.success, error: p.error ?? null })
@@ -584,7 +595,7 @@ export class CodexRpcClient {
       const abort = this.loginWaitAbort
       this.loginWaitAbort = null
       try {
-        abort()
+        abort(new Error('已取消登录'))
       } catch {
         /* */
       }
@@ -603,6 +614,7 @@ export class CodexRpcClient {
     this.proc = null
     this.rejectAllPending(new Error('codex app-server 已关闭'))
     this.notifyHandlers.clear()
+    this.earlyLoginCompletion = null
     this.stderrBuf = ''
     this.lastServerRequest = null
   }

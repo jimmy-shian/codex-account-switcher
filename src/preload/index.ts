@@ -4,7 +4,12 @@ import type { ThemeMode } from '@shared/theme'
 
 contextBridge.exposeInMainWorld('codexSwitcher', {
   listAccounts: () => ipcRenderer.invoke('accounts:list'),
-  addViaLogin: (mode?: string) => ipcRenderer.invoke('accounts:addViaLogin', mode),
+  onAccountsUpdated: (listener: () => void) => {
+    const onUpdate = () => listener()
+    ipcRenderer.on('accounts:updated', onUpdate)
+    return () => ipcRenderer.removeListener('accounts:updated', onUpdate)
+  },
+  addViaLogin: (mode?: string, accountId?: string) => ipcRenderer.invoke('accounts:addViaLogin', mode, accountId),
   addViaLoginCancel: () => ipcRenderer.invoke('accounts:addViaLoginCancel'),
   clearLoginSession: () => ipcRenderer.invoke('accounts:clearLoginSession'),
   importAuthJsonFile: () => ipcRenderer.invoke('accounts:importAuthJsonFile'),

@@ -22,7 +22,7 @@ import type {
   SwitchResult
 } from '@shared/types'
 import { getQuotaDisplayWindows } from '@shared/quota-summary'
-import { atomicWriteAuthJson, backupLiveAuthIfExists } from './auth-atomic'
+import { atomicWriteAuthJson, atomicWriteFile, backupLiveAuthIfExists } from './auth-atomic'
 import { readEncryptedBlob, writeEncryptedBlob } from './crypto-blob'
 import { CodexRpcClient } from './codex-rpc'
 import { fingerprintFromAuthContent, stableFingerprintFromAuthContent } from './fingerprint'
@@ -79,7 +79,7 @@ type ImportAuthEntry = {
 type RefreshAccountPatch = Partial<
   Pick<
     SavedAccount,
-    'email' | 'planType' | 'lastQuotaSnapshot' | 'lastRefreshedAt' | 'status' | 'stableFingerprint'
+    'email' | 'planType' | 'lastQuotaSnapshot' | 'lastRefreshedAt' | 'status' | 'fingerprint' | 'stableFingerprint'
   >
 >
 
@@ -102,7 +102,7 @@ function loadStore(): AccountsStoreFile {
 
 function saveStore(store: AccountsStoreFile): void {
   const p = getAccountsJsonPath()
-  fs.writeFileSync(p, JSON.stringify(store, null, 2), 'utf8')
+  atomicWriteFile(p, JSON.stringify(store, null, 2))
 }
 
 function readAuthJsonFromHome(codexHome: string): string {
@@ -178,10 +178,14 @@ function messageFromUnknown(error: unknown): string {
 }
 
 function isUnauthorizedRefreshError(error: unknown): boolean {
-  return /401|unauthor|expired|token/i.test(messageFromUnknown(error))
+  const authCode = /^(?:invalid_grant|invalid_token|refresh_token_(?:expired|reused|invalidated))$/i
+  if (error instanceof HttpStatusError) return error.statusCode === 401 || authCode.test(error.code ?? '')
+  const message = messageFromUnknown(error)
+  if (/^RPC .* 超时/.test(message)) return false
+  return /\b401\b|\bunauthori[sz]ed\b|\binvalid_grant\b|refresh_token_(?:expired|reused|invalidated)|\btoken (?:has expired|was already used|was invalidated|has been revoked)\b/i.test(message)
 }
 
-function statusFromRefreshError(error: unknown): AccountStatus {
+function statusFromRefreshError(error: unknown): 'unauthorized' | 'app_server_failed' {
   return isUnauthorizedRefreshError(error) ? 'unauthorized' : 'app_server_failed'
 }
 
@@ -496,6 +500,11 @@ function extractRefreshTokenFromAuthContent(content: string): string | null {
   return extractStringTokenFromAuthContent(content, ['refresh_token', 'refreshtoken'])
 }
 
+function readIdTokenClaims(content: string): Record<string, unknown> | null {
+  const token = extractStringTokenFromAuthContent(content, ['id_token', 'idtoken'])
+  return token ? decodeJwtPayload(token) : null
+}
+
 function extractStringTokenFromAuthContent(content: string, keys: string[]): string | null {
   let parsed: unknown
   try {
@@ -762,11 +771,12 @@ export type WarmupBatchResult = {
 }
 
 class HttpStatusError extends Error {
-  constructor(
-    message: string,
-    readonly statusCode: number
-  ) {
-    super(message)
+  readonly code: string | null
+
+  constructor(readonly statusCode: number, body: Buffer) {
+    super(`HTTP status ${statusCode}`)
+    const error = tryParseJsonObject(body.toString('utf8'))?.error
+    this.code = stringFromMetadata(asRecord(error)?.code) ?? stringFromMetadata(error) ?? null
   }
 }
 
@@ -927,7 +937,7 @@ function requestJsonViaHttpProxy(
         try {
           const response = parseRawHttpResponse(Buffer.concat(responseChunks))
           if (response.statusCode < 200 || response.statusCode >= 300) {
-            finish(new HttpStatusError(`HTTP status ${response.statusCode}`, response.statusCode))
+            finish(new HttpStatusError(response.statusCode, response.body))
             return
           }
           finish(null, JSON.parse(response.body.toString('utf8')))
@@ -995,7 +1005,7 @@ function requestJsonDirect(
           try {
             const statusCode = res.statusCode ?? 0
             if (statusCode < 200 || statusCode >= 300) {
-              finish(new HttpStatusError(`HTTP status ${statusCode}`, statusCode))
+              finish(new HttpStatusError(statusCode, Buffer.concat(chunks)))
               return
             }
             finish(null, JSON.parse(Buffer.concat(chunks).toString('utf8')))
@@ -1158,19 +1168,17 @@ async function refreshAuthContentAccessToken(authContent: string): Promise<{ con
 }
 
 export class AccountService {
-  private loginSession: { client: CodexRpcClient; home: string } | null = null
+  private loginSession: { client: CodexRpcClient; cancelled: boolean } | null = null
   private loginWindow: BrowserWindow | null = null
+  private readonly refreshes = new Map<string, Promise<SavedAccount>>()
+  private activeWarmups = 0
 
   cancelAddViaLogin(): void {
-    this.closeLoginWindow()
     const s = this.loginSession
     if (!s) return
-    this.loginSession = null
-    try {
-      s.client.dispose()
-    } catch {
-      /* */
-    }
+    s.cancelled = true
+    this.closeLoginWindow()
+    s.client.dispose()
   }
 
   private closeLoginWindow(): void {
@@ -1211,13 +1219,13 @@ export class AccountService {
   }
 
   /** 在應用程式內開啟登入頁，避免切換到外部瀏覽器 */
-  private openEmbeddedLoginWindow(authUrl: string): void {
-    this.closeLoginWindow()
+  private createEmbeddedLoginWindow(): BrowserWindow {
+    if (this.loginWindow) return this.loginWindow
     const win = new BrowserWindow({
       width: 520,
       height: 760,
       title: 'Codex 登入',
-      show: false,
+      show: true,
       backgroundColor: '#ffffff',
       icon: path.join(process.resourcesPath, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
       autoHideMenuBar: true,
@@ -1226,42 +1234,16 @@ export class AccountService {
         nodeIntegration: false,
         spellcheck: false,
         backgroundThrottling: false,
-        partition: LOGIN_PARTITION
+        partition: `codex-login-${randomUUID()}`
       }
     })
     this.loginWindow = win
     win.on('closed', () => {
-      if (this.loginWindow === win) this.loginWindow = null
-      // 使用者中途關窗：中止登入等待，讓 addViaLogin 立即以「已取消登录」結束
-      if (this.loginSession) {
-        const s = this.loginSession
-        this.loginSession = null
-        try {
-          s.client.dispose()
-        } catch {
-          /* */
-        }
-      }
+      if (this.loginWindow !== win) return
+      this.loginWindow = null
+      this.cancelAddViaLogin()
     })
-    // 先顯示空白窗再載入，避免 OAuth 大頁面載入時主視窗跟著凍結感
-    win.once('ready-to-show', () => {
-      try {
-        if (!win.isDestroyed()) {
-          win.show()
-          win.focus()
-        }
-      } catch {
-        /* */
-      }
-    })
-    win.loadURL(authUrl).catch(() => {
-      /* 載入失敗時仍可改用外部瀏覽器重試 */
-      try {
-        if (!win.isDestroyed()) win.show()
-      } catch {
-        /* */
-      }
-    })
+    return win
   }
 
   /** 用系統瀏覽器開啟登入頁，完全不受內嵌窗殘留帳號影響，也不佔內嵌渲染資源 */
@@ -1277,57 +1259,56 @@ export class AccountService {
     } catch {
       /* 打不開時使用者仍可從剪貼簿手動貼上 */
     }
-    await dialog.showMessageBox({
+    void dialog.showMessageBox({
       type: 'info',
       title: mainText('已用外部浏览器打开登录页'),
       message: mainText('已用系统浏览器打开登录页，登录链接也已复制到剪贴簿。'),
       detail:
         `${mainText('完成登录后本工具会自动加入帐号；若浏览器没跳转，请手动贴上链接。')}\n\n` +
         `${mainText('登录链接已复制，建议用无痕视窗开启以便切换 Google 帐号。')}`
-    })
+    }).catch(() => {})
   }
 
-  private tryReadStableFromTempHome(home: string): string | undefined {
-    try {
-      const raw = readAuthJsonFromHome(home)
-      return stableFingerprintFromAuthContent(raw) ?? undefined
-    } catch {
-      return undefined
-    }
-  }
-
-  private patchStoredAccount(accountId: string, patch: RefreshAccountPatch): SavedAccount {
+  private patchStoredAccount(accountId: string, patch: RefreshAccountPatch, expectedRef?: string): SavedAccount {
     const store = loadStore()
     const acc = store.accounts.find((a) => a.id === accountId)
     if (!acc) throw new Error('未找到账号')
+    if (expectedRef && acc.encryptedAuthBlobRef !== expectedRef) return acc
     Object.assign(acc, patch)
     saveStore(store)
     return acc
   }
 
-  private saveRefreshedAccount(accountId: string, patch: RefreshAccountPatch, dedupeEmail?: string | null): SavedAccount {
-    const store = loadStore()
-    const acc = store.accounts.find((a) => a.id === accountId)
-    if (!acc) throw new Error('未找到账号')
+  private readMatchingLiveAuth(account: SavedAccount): string | null {
+    try {
+      const raw = fs.readFileSync(getLiveAuthPath(), 'utf8')
+      if (fingerprintFromAuthContent(raw) === account.fingerprint) return raw
+      if (!account.stableFingerprint || stableFingerprintFromAuthContent(raw) !== account.stableFingerprint) return null
+      const email = stringFromMetadata(readIdTokenClaims(raw)?.email)
+      return email && account.email.includes('@') && email.toLowerCase() !== account.email.toLowerCase() ? null : raw
+    } catch {
+      return null
+    }
+  }
 
-    if (dedupeEmail) {
-      const dupIdx = store.accounts.findIndex(
-        (a) => a.id !== accountId && a.email.toLowerCase() === dedupeEmail.toLowerCase()
-      )
-      if (dupIdx >= 0) {
-        try {
-          const blobPath = blobPathForRef(store.accounts[dupIdx].encryptedAuthBlobRef)
-          if (fs.existsSync(blobPath)) fs.unlinkSync(blobPath)
-        } catch {
-          /* */
-        }
-        store.accounts.splice(dupIdx, 1)
+  private persistRefreshedAuth(account: SavedAccount, previous: string, content: string, useLive: boolean): void {
+    const stored = loadStore().accounts.find((item) => item.id === account.id)
+    if (!stored || stored.encryptedAuthBlobRef !== account.encryptedAuthBlobRef) return
+    if (useLive) {
+      const livePath = getLiveAuthPath()
+      const currentLive = this.readMatchingLiveAuth(account)
+      if (currentLive !== null) {
+        if (currentLive !== previous) return
+        if (content !== previous) atomicWriteFile(livePath, content)
+      } else if (readEncryptedBlob(blobPathForRef(account.encryptedAuthBlobRef)) !== previous) {
+        return
       }
     }
-
-    Object.assign(acc, patch)
-    saveStore(store)
-    return acc
+    writeEncryptedBlob(blobPathForRef(account.encryptedAuthBlobRef), content)
+    this.patchStoredAccount(account.id, {
+      fingerprint: fingerprintFromAuthContent(content),
+      stableFingerprint: stableFingerprintFromAuthContent(content) ?? undefined
+    })
   }
 
   private async readRateLimitsWithRepair(client: CodexRpcClient): Promise<unknown> {
@@ -1380,37 +1361,25 @@ export class AccountService {
     return mapUsagePayloadToSnapshot(usageRaw, planTypeFallback, creditsFallback)
   }
 
-  private persistAuthFromHome(account: SavedAccount, home: string, originalContent: string): string {
-    try {
-      const refreshed = readAuthJsonFromHome(home)
-      if (refreshed && refreshed !== originalContent) {
-        writeEncryptedBlob(blobPathForRef(account.encryptedAuthBlobRef), refreshed)
-      }
-      return refreshed
-    } catch {
-      return originalContent
-    }
-  }
-
   private async refreshOneViaUsageEndpoint(
-    accountId: string,
     account: SavedAccount,
-    authContent: string
+    authContent: string,
+    saveAuth: (content: string) => void
   ): Promise<SavedAccount | null> {
     let currentAuthContent = authContent
     let accessToken = extractAccessTokenFromAuthContent(currentAuthContent)
-    if (!accessToken && extractRefreshTokenFromAuthContent(currentAuthContent)) {
-      const refreshed = await refreshAuthContentAccessToken(currentAuthContent)
-      currentAuthContent = refreshed.content
-      accessToken = refreshed.accessToken
-    }
-    if (!accessToken) return null
+    const hasRefreshToken = Boolean(extractRefreshTokenFromAuthContent(currentAuthContent))
+    let tokenRefreshed = false
 
-    if (shouldRefreshAccessToken(accessToken) && extractRefreshTokenFromAuthContent(currentAuthContent)) {
+    const renew = async () => {
       const refreshed = await refreshAuthContentAccessToken(currentAuthContent)
+      saveAuth(refreshed.content)
       currentAuthContent = refreshed.content
-      accessToken = refreshed.accessToken
+      tokenRefreshed = true
+      return refreshed.accessToken
     }
+    if (hasRefreshToken && (!accessToken || shouldRefreshAccessToken(accessToken))) accessToken = await renew()
+    if (!accessToken) return null
 
     let usageRaw: unknown
     try {
@@ -1419,10 +1388,8 @@ export class AccountService {
         extractWorkspaceHeaderFromAuthContent(currentAuthContent, accessToken)
       )
     } catch (e) {
-      if (!(e instanceof HttpStatusError) || (e.statusCode !== 401 && e.statusCode !== 403)) throw e
-      const refreshed = await refreshAuthContentAccessToken(currentAuthContent)
-      currentAuthContent = refreshed.content
-      accessToken = refreshed.accessToken
+      if (!(e instanceof HttpStatusError) || e.statusCode !== 401 || !hasRefreshToken || tokenRefreshed) throw e
+      accessToken = await renew()
       usageRaw = await fetchUsageSnapshotByAccessToken(
         accessToken,
         extractWorkspaceHeaderFromAuthContent(currentAuthContent, accessToken)
@@ -1442,10 +1409,6 @@ export class AccountService {
     )
     if (resetCredits) snap.resetCredits = resetCredits
 
-    if (currentAuthContent !== authContent) {
-      writeEncryptedBlob(blobPathForRef(account.encryptedAuthBlobRef), currentAuthContent)
-    }
-
     const patch: RefreshAccountPatch = {
       lastQuotaSnapshot: snap,
       lastRefreshedAt: new Date().toISOString(),
@@ -1455,9 +1418,7 @@ export class AccountService {
     if (snap.planType) patch.planType = snap.planType
     else if (planType) patch.planType = planType
 
-    const stable = stableFingerprintFromAuthContent(currentAuthContent)
-    if (stable) patch.stableFingerprint = stable
-    return this.saveRefreshedAccount(accountId, patch, email)
+    return this.patchStoredAccount(account.id, patch, account.encryptedAuthBlobRef)
   }
 
   private async captureWarmupSnapshotFromClient(
@@ -1652,11 +1613,13 @@ export class AccountService {
     const liveAuthPresent = fs.existsSync(live)
     let liveFp: string | null = null
     let liveStable: string | null = null
+    let liveEmail: string | undefined
     try {
       if (liveAuthPresent) {
         const raw = fs.readFileSync(live, 'utf8')
         liveFp = fingerprintFromAuthContent(raw)
         liveStable = stableFingerprintFromAuthContent(raw)
+        liveEmail = stringFromMetadata(readIdTokenClaims(raw)?.email)?.toLowerCase()
       }
     } catch {
       liveFp = null
@@ -1664,6 +1627,7 @@ export class AccountService {
     }
     let storeMutated = false
     for (const a of store.accounts) {
+      if (a.stableFingerprint) continue
       try {
         const plain = readEncryptedBlob(blobPathForRef(a.encryptedAuthBlobRef))
         const s = stableFingerprintFromAuthContent(plain)
@@ -1675,28 +1639,20 @@ export class AccountService {
         /* */
       }
     }
-    let activeAccountId: string | null = null
-    if (liveStable) {
-      for (const a of store.accounts) {
-        if (a.stableFingerprint === liveStable) {
-          activeAccountId = a.id
-          break
-        }
-      }
-    }
-    if (!activeAccountId && liveFp) {
-      for (const a of store.accounts) {
-        if (a.fingerprint === liveFp) {
-          activeAccountId = a.id
-          break
-        }
-      }
-    }
+    const exact = liveFp ? store.accounts.find((account) => account.fingerprint === liveFp) : undefined
+    const matching = liveStable ? store.accounts.filter((account) => account.stableFingerprint === liveStable) : []
+    const byEmail = liveEmail ? matching.find((account) => account.email.toLowerCase() === liveEmail) : undefined
+    const byFingerprint = matching.length === 1 && (!liveEmail || !matching[0].email.includes('@')) ? matching[0] : undefined
+    const activeAccountId = (exact ?? byEmail ?? byFingerprint)?.id ?? null
     if (storeMutated) saveStore(store)
     return { accounts: store.accounts, activeAccountId, liveAuthPresent }
   }
 
-  async addViaLogin(mode: LoginMode = 'embedded'): Promise<SavedAccount> {
+  async addViaLogin(mode: LoginMode = 'embedded', accountId?: string): Promise<SavedAccount> {
+    if (this.loginSession) throw new Error('已有登录正在进行')
+    if (accountId && !loadStore().accounts.some((account) => account.id === accountId)) {
+      throw new Error('未找到账号')
+    }
     const codex = resolveCodexExecutable()
     if (!codex) {
       throw new Error(
@@ -1705,118 +1661,170 @@ export class AccountService {
     }
 
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-switch-login-'))
-    fs.mkdirSync(home, { recursive: true })
-    let client: CodexRpcClient | null = null
+    const client = new CodexRpcClient(codex, home, { proxyUrl: getProxyUrl() || null })
+    const login = { client, cancelled: false }
+    this.loginSession = login
     try {
-      client = new CodexRpcClient(codex, home, { proxyUrl: getProxyUrl() || null })
-      this.loginSession = { client, home }
+      if (mode === 'embedded') this.createEmbeddedLoginWindow()
       await client.start()
-      // 裝置碼模式：直接走 device code，不經內嵌窗殘留帳號，外部瀏覽器無痕開最乾淨
-      if (mode === 'device') {
-        const deviceLogin = await client.loginWithChatgptDeviceCode()
-        try {
-          clipboard.writeText(deviceLogin.userCode)
-        } catch {
-          /* */
-        }
-        try {
-          await shell.openExternal(deviceLogin.verificationUrl)
-        } catch {
-          this.openEmbeddedLoginWindow(deviceLogin.verificationUrl)
-        }
-        await dialog.showMessageBox({
-          type: 'info',
-          title: '设备码登录',
-          message: '已用外部浏览器打开验证页，验证码已复制到剪贴板。',
-          detail:
-            `请在浏览器（建议无痕窗口）完成登录，以便切换 Google 账号。\n\n` +
-            `验证码: ${deviceLogin.userCode}\n` +
-            `登录地址: ${deviceLogin.verificationUrl}`
-        })
-        const done = await client.waitLoginCompleted(deviceLogin.loginId, LOGIN_TIMEOUT_MS)
-        this.loginSession = null
-        this.closeLoginWindow()
-        if (!done.success) {
-          throw new Error(done.error || '登录失败')
-        }
-      } else {
-        let loginId: string
-        try {
-          const webLogin = await client.loginWithChatgpt()
-          loginId = webLogin.loginId
-          if (mode === 'external') {
-            await this.openExternalLoginWindow(webLogin.authUrl)
-          } else {
-            // 內嵌模式每次先清殘留，Google 才會重新給選帳號，也順便清掉肥大的快取
-            await this.clearLoginSession()
-            this.openEmbeddedLoginWindow(webLogin.authUrl)
-          }
-        } catch (e) {
-          if (!shouldUseDeviceCodeLogin(e)) throw e
-
-          const deviceLogin = await client.loginWithChatgptDeviceCode()
-          loginId = deviceLogin.loginId
-          clipboard.writeText(deviceLogin.userCode)
-          this.openEmbeddedLoginWindow(deviceLogin.verificationUrl)
-          await dialog.showMessageBox({
-            type: 'info',
-            title: '切换到设备码登录',
-            message: '本地登录端口被占用，已切换到设备码登录。',
-            detail:
-              `已在内建窗口打开登录页面，并将验证码复制到剪贴板。\n\n` +
-              `验证码: ${deviceLogin.userCode}\n` +
-              `登录地址: ${deviceLogin.verificationUrl}`
-          })
-        }
-        const done = await client.waitLoginCompleted(loginId!, LOGIN_TIMEOUT_MS)
-        this.loginSession = null
-        this.closeLoginWindow()
-        if (!done.success) {
-          throw new Error(done.error || '登录失败')
-        }
-      }
-      const readRes = await client.readAccount(false)
-      const { email, planType } = parseChatgptAccount(readRes)
+      if (login.cancelled) throw new Error('已取消登录')
+      const webLogin = mode === 'device' ? null : await client.loginWithChatgpt().catch((error) => {
+        if (!shouldUseDeviceCodeLogin(error)) throw error
+        return null
+      })
+      if (login.cancelled) throw new Error('已取消登录')
+      const page = webLogin ?? await client.loginWithChatgptDeviceCode()
+      if (login.cancelled) throw new Error('已取消登录')
+      const completion = client.waitLoginCompleted(page.loginId, LOGIN_TIMEOUT_MS)
+      const done = await Promise.race([
+        completion,
+        this.showLoginPage(mode, page).then(() => completion)
+      ])
+      if (!done.success) throw new Error(done.error || '登录失败')
+      this.closeLoginWindow()
       const authContent = readAuthJsonFromHome(home)
-      const fingerprint = fingerprintFromAuthContent(authContent)
+      if (!extractAccessTokenFromAuthContent(authContent)) throw new Error('登录未生成有效的账号快照')
+      const claims = readIdTokenClaims(authContent)
+      let email = stringFromMetadata(claims?.email) ?? null
+      let planType = stringFromMetadata(asRecord(claims?.['https://api.openai.com/auth'])?.chatgpt_plan_type) ?? null
+      if (!email) {
+        const account = parseChatgptAccount(await client.readAccount(false))
+        email = account.email
+        planType ??= account.planType
+      }
       const stableFingerprint = stableFingerprintFromAuthContent(authContent) ?? undefined
-      const id = randomUUID()
-      const ref = `blob.${id}.enc`
-      const blobAbs = blobPathForRef(ref)
-      writeEncryptedBlob(blobAbs, authContent)
-
-      const acc: SavedAccount = {
-        id,
-        email: email ?? '(未知邮箱)',
-        planType,
-        nickname: '',
-        fingerprint,
-        stableFingerprint,
-        encryptedAuthBlobRef: ref,
-        lastQuotaSnapshot: null,
-        status: 'idle',
-        addedAt: new Date().toISOString(),
-        lastRefreshedAt: null
-      }
       const store = loadStore()
-      store.accounts.push(acc)
-      saveStore(store)
-      // 登入後立即刷新額度，否則列表會停在「待刷新 / UNKNOWN」且顯示「未提供」
-      try {
-        return await this.refreshOne(id)
-      } catch {
-        return acc
-      }
+      const targetId = accountId ?? store.accounts.find((account) =>
+        stableFingerprint && account.stableFingerprint === stableFingerprint &&
+        email && account.email.toLowerCase() === email.toLowerCase()
+      )?.id
+      if (login.cancelled) throw new Error('已取消登录')
+      return this.saveLogin(authContent, email, planType, targetId)
+    } catch (error) {
+      if (login.cancelled) throw new Error('已取消登录')
+      throw error
     } finally {
       this.loginSession = null
       this.closeLoginWindow()
-      client?.dispose()
+      client.dispose()
       try {
         fs.rmSync(home, { recursive: true, force: true })
       } catch {
         /* */
       }
     }
+  }
+
+  private async showLoginPage(
+    mode: LoginMode,
+    page: Awaited<ReturnType<CodexRpcClient['loginWithChatgpt'] | CodexRpcClient['loginWithChatgptDeviceCode']>>
+  ): Promise<void> {
+    const openEmbedded = async (url: string) => {
+      if (this.loginSession?.cancelled) return
+      try {
+        await this.createEmbeddedLoginWindow().loadURL(url)
+      } catch (error) {
+        if (!messageFromUnknown(error).includes('ERR_ABORTED')) throw error
+      }
+    }
+    if ('authUrl' in page) {
+      if (mode === 'external') await this.openExternalLoginWindow(page.authUrl)
+      else await openEmbedded(page.authUrl)
+      return
+    }
+    const { verificationUrl, userCode } = page
+    clipboard.writeText(userCode)
+    const load = mode === 'device'
+      ? shell.openExternal(verificationUrl).catch(() => openEmbedded(verificationUrl))
+      : openEmbedded(verificationUrl)
+    void dialog.showMessageBox({
+      type: 'info',
+      title: '设备码登录',
+      message: '请在验证页面输入已复制的验证码。',
+      detail: `验证码: ${userCode}\n登录地址: ${verificationUrl}`
+    }).catch(() => {})
+    await load
+  }
+
+  private saveLogin(content: string, email: string | null, planType: string | null, accountId?: string): SavedAccount {
+    const store = loadStore()
+    const existing = store.accounts.find((account) => account.id === accountId)
+    const fingerprint = fingerprintFromAuthContent(content)
+    const stableFingerprint = stableFingerprintFromAuthContent(content) ?? undefined
+    if (accountId && !existing) throw new Error('未找到账号')
+    const oldRef = existing?.encryptedAuthBlobRef
+    const livePath = getLiveAuthPath()
+    const previousLive = existing ? this.readMatchingLiveAuth(existing) : null
+    if (existing) {
+      let previousAuth = previousLive
+      if (!previousAuth && oldRef) {
+        try {
+          previousAuth = readEncryptedBlob(blobPathForRef(oldRef))
+        } catch {
+          /* 無法解密時仍可使用已保存的帳號資訊核對。 */
+        }
+      }
+      const expectedWorkspace = previousAuth ? asRecord(tryParseJsonObject(previousAuth)?.tokens)?.account_id : null
+      const actualWorkspace = asRecord(tryParseJsonObject(content)?.tokens)?.account_id
+      const wrongWorkspace = typeof expectedWorkspace === 'string' && expectedWorkspace !== actualWorkspace
+      const wrongAccount = existing.email.includes('@') && email?.toLowerCase() !== existing.email.toLowerCase()
+      const wrongFingerprint = !existing.email.includes('@') &&
+        existing.stableFingerprint && stableFingerprint !== existing.stableFingerprint
+      if (wrongWorkspace || wrongAccount || wrongFingerprint) {
+        throw new Error(`请使用原账号重新登录：${existing.email}`)
+      }
+    }
+
+    const ref = `blob.${randomUUID()}.enc`
+    const nextLive = previousLive ? normalizeAuthContentForRuntime(content) : null
+    const account: SavedAccount = {
+      id: existing?.id ?? randomUUID(),
+      email: email ?? existing?.email ?? '(未知邮箱)',
+      planType: planType ?? existing?.planType ?? null,
+      nickname: existing?.nickname ?? '',
+      fingerprint,
+      stableFingerprint,
+      encryptedAuthBlobRef: ref,
+      lastQuotaSnapshot: existing?.lastQuotaSnapshot ?? null,
+      status: 'ok',
+      addedAt: existing?.addedAt ?? new Date().toISOString(),
+      lastRefreshedAt: existing?.lastRefreshedAt ?? null
+    }
+    writeEncryptedBlob(blobPathForRef(ref), content)
+    let liveUpdated = false
+    try {
+      if (previousLive && nextLive && existing && this.readMatchingLiveAuth(existing) === previousLive) {
+        backupLiveAuthIfExists(livePath)
+        atomicWriteFile(livePath, nextLive)
+        liveUpdated = true
+      }
+      if (existing) Object.assign(existing, account)
+      else store.accounts.push(account)
+      saveStore(store)
+    } catch (error) {
+      if (liveUpdated && previousLive) {
+        try {
+          if (fs.readFileSync(livePath, 'utf8') === nextLive) atomicWriteFile(livePath, previousLive)
+        } catch {
+          /* 磁碟無法寫入時，原始 Live auth 仍有備份。 */
+        }
+      }
+      try {
+        fs.rmSync(blobPathForRef(ref), { force: true })
+      } catch {
+        /* 由原本的錯誤回報失敗。 */
+      }
+      throw error
+    }
+    this.refreshes.delete(account.id)
+    if (oldRef) {
+      try {
+        fs.rmSync(blobPathForRef(oldRef), { force: true })
+      } catch {
+        /* 新快照已保存，下次讀取會使用新檔案 */
+      }
+    }
+    return account
   }
 
   async switchAccount(accountId: string): Promise<SwitchResult> {
@@ -1842,8 +1850,20 @@ export class AccountService {
       }
     }
     const live = getLiveAuthPath()
-    const backupPath = backupLiveAuthIfExists(live)
+    let backupPath: string | null = null
     try {
+      const { accounts, activeAccountId } = this.listAccounts()
+      const current = accounts.find((account) => account.id === activeAccountId)
+      if (current) {
+        const currentAuth = this.readMatchingLiveAuth(current)
+        if (currentAuth) {
+          if (current.id === accountId) plain = currentAuth
+          if (fingerprintFromAuthContent(currentAuth) !== current.fingerprint) {
+            this.persistRefreshedAuth(current, currentAuth, currentAuth, true)
+          }
+        }
+      }
+      backupPath = backupLiveAuthIfExists(live)
       atomicWriteAuthJson(live, normalizeAuthContentForRuntime(plain))
     } catch (e) {
       return {
@@ -1862,101 +1882,92 @@ export class AccountService {
     }
   }
 
-  async refreshOne(accountId: string): Promise<SavedAccount> {
+  refreshOne(accountId: string): Promise<SavedAccount> {
+    const pending = this.refreshes.get(accountId)
+    if (pending) return pending
+    const refresh = this.refreshSavedAccount(accountId).finally(() => {
+      if (this.refreshes.get(accountId) === refresh) this.refreshes.delete(accountId)
+    })
+    this.refreshes.set(accountId, refresh)
+    return refresh
+  }
+
+  private async refreshSavedAccount(accountId: string): Promise<SavedAccount> {
     const store = loadStore()
     const acc = store.accounts.find((a) => a.id === accountId)
     if (!acc) throw new Error('未找到账号')
+    const update = (patch: RefreshAccountPatch) => this.patchStoredAccount(accountId, patch, acc.encryptedAuthBlobRef)
 
-    let plain: string
+    const live = this.readMatchingLiveAuth(acc)
+    let snapshot: string | null = null
     try {
-      plain = readEncryptedBlob(blobPathForRef(acc.encryptedAuthBlobRef))
+      snapshot = readEncryptedBlob(blobPathForRef(acc.encryptedAuthBlobRef))
     } catch {
-      return this.patchStoredAccount(accountId, { status: 'snapshot_corrupt' })
+      /* 目前使用中的帳號仍可從 Live auth 還原。 */
+    }
+    const initialContent = live ?? snapshot
+    const checkedAt = new Date().toISOString()
+    if (!initialContent || !tryParseJsonObject(initialContent)) {
+      return update({ status: 'snapshot_corrupt', lastRefreshedAt: checkedAt })
+    }
+    let plain = initialContent
+    const saveAuth = (content: string) => {
+      this.persistRefreshedAuth(acc, plain, content, live !== null)
+      plain = content
+    }
+    if (live && live !== snapshot) {
+      saveAuth(live)
     }
 
-    this.patchStoredAccount(accountId, { status: 'refreshing' })
     try {
-      const fast = await this.refreshOneViaUsageEndpoint(accountId, acc, plain)
+      const fast = await this.refreshOneViaUsageEndpoint(acc, plain, saveAuth)
       if (fast) return fast
     } catch (e) {
-      if (e instanceof HttpStatusError && [400, 401, 403].includes(e.statusCode)) {
-        return this.patchStoredAccount(accountId, {
-          status: 'unauthorized',
-          lastRefreshedAt: new Date().toISOString()
-        })
+      if (isUnauthorizedRefreshError(e)) {
+        const newerLive = live && this.readMatchingLiveAuth(acc)
+        if (!newerLive || newerLive === plain) {
+          return update({ status: 'unauthorized', lastRefreshedAt: checkedAt })
+        }
+        plain = newerLive
+        saveAuth(newerLive)
       }
-      // 直连 usage 失败时回退 app-server，兼容 token 过期和接口临时失败。
     }
 
     const codex = resolveCodexExecutable()
     if (!codex) {
-      return this.patchStoredAccount(accountId, { status: 'app_server_failed' })
+      return update({ status: 'app_server_failed', lastRefreshedAt: checkedAt })
     }
 
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-switch-quota-'))
     let client: CodexRpcClient | null = null
-    const initialPlanType = acc.planType
-    let dedupeEmail: string | null = null
-
+    const patch: RefreshAccountPatch = { lastRefreshedAt: checkedAt }
     try {
-      writeAuthToHome(home, plain)
+      const initialAuth = normalizeAuthContentForRuntime(plain)
+      atomicWriteAuthJson(path.join(home, 'auth.json'), initialAuth)
       client = new CodexRpcClient(codex, home, { proxyUrl: getProxyUrl() || null })
       await client.start()
-      let readRes: unknown
-      try {
-        readRes = await client.readAccount(true)
-      } catch (e) {
-        const patch: RefreshAccountPatch = {
-          status: statusFromRefreshError(e),
-          lastRefreshedAt: new Date().toISOString()
-        }
-        const stable = this.tryReadStableFromTempHome(home)
-        if (stable) patch.stableFingerprint = stable
-        return this.saveRefreshedAccount(accountId, patch)
+      const readRes = await client.readAccount(false)
+      if (asRecord(readRes)?.account === null && !extractAccessTokenFromAuthContent(plain)) {
+        return update({ ...patch, status: 'unauthorized' })
       }
       const { email, planType } = parseChatgptAccount(readRes)
-      dedupeEmail = email
-      const persistedAuthContent = this.persistAuthFromHome(acc, home, plain)
-      const effectivePlanType = planType ?? initialPlanType
-      const patch: RefreshAccountPatch = {}
-      if (email) {
-        patch.email = email
-      }
+      if (email) patch.email = email
       if (planType) patch.planType = planType
-
-      const creditsFromAccount = extractCreditsFromAccountRead(readRes)
-      let snap: QuotaSnapshot | null = null
-
-      // 优先使用实时 usage 接口，避免显示历史缓存数据。
+      let rateRaw: unknown
       try {
-        const usageRaw = await this.readUsageSnapshotFromHome(home)
-        snap = mapUsagePayloadToSnapshot(usageRaw, effectivePlanType, creditsFromAccount)
-        if (snap) {
-          const resetCredits = await this.readResetCreditsFromHome(home)
-          if (resetCredits) snap.resetCredits = resetCredits
+        rateRaw = await client.readRateLimits()
+      } finally {
+        const tempAuth = path.join(home, 'auth.json')
+        if (fs.existsSync(tempAuth)) {
+          const current = fs.readFileSync(tempAuth, 'utf8')
+          if (current !== initialAuth && extractAccessTokenFromAuthContent(current)) saveAuth(current)
         }
-      } catch {
-        // usage 接口失败时再走 app-server 的 rateLimits/read
       }
-
-      if (!snap) {
-        let rateRaw: unknown
-        try {
-          rateRaw = await this.readRateLimitsWithRepair(client)
-        } catch (e) {
-          patch.status = statusFromRefreshError(e)
-          patch.lastRefreshedAt = new Date().toISOString()
-          const stable = this.tryReadStableFromTempHome(home)
-          if (stable) patch.stableFingerprint = stable
-          return this.saveRefreshedAccount(accountId, patch, dedupeEmail)
-        }
-
-        snap = mapRateLimitsToSnapshot(
-          rateRaw as Parameters<typeof mapRateLimitsToSnapshot>[0],
-          effectivePlanType,
-          creditsFromAccount
-        )
-      }
+      const snap = mapRateLimitsToSnapshot(
+        rateRaw as Parameters<typeof mapRateLimitsToSnapshot>[0],
+        planType ?? acc.planType,
+        extractCreditsFromAccountRead(readRes)
+      )
 
       if (!snap) {
         patch.status = 'no_quota'
@@ -1965,18 +1976,8 @@ export class AccountService {
         if (snap.planType) patch.planType = snap.planType
         patch.status = 'ok'
       }
-      patch.lastRefreshedAt = new Date().toISOString()
-      const stable = stableFingerprintFromAuthContent(persistedAuthContent) ?? this.tryReadStableFromTempHome(home)
-      if (stable) patch.stableFingerprint = stable
-      return this.saveRefreshedAccount(accountId, patch, dedupeEmail)
-    } catch {
-      const patch: RefreshAccountPatch = {
-        status: 'app_server_failed',
-        lastRefreshedAt: new Date().toISOString()
-      }
-      const stable = this.tryReadStableFromTempHome(home)
-      if (stable) patch.stableFingerprint = stable
-      return this.saveRefreshedAccount(accountId, patch, dedupeEmail)
+    } catch (error) {
+      patch.status = statusFromRefreshError(error)
     } finally {
       client?.dispose()
       try {
@@ -1985,11 +1986,22 @@ export class AccountService {
         /* */
       }
     }
+    return update(patch)
   }
 
   async refreshAll(): Promise<SavedAccount[]> {
-    const { accounts } = this.listAccounts()
-    return this.refreshMany(accounts.map((a) => a.id))
+    return this.refreshMany(loadStore().accounts.map((account) => account.id))
+  }
+
+  async refreshAutomatically(): Promise<boolean> {
+    if (this.loginSession || this.refreshes.size > 0 || this.activeWarmups > 0) return false
+    const { accounts, activeAccountId } = this.listAccounts()
+    const ids = accounts.filter((account) =>
+      account.id === activeAccountId || (account.status !== 'snapshot_corrupt' && account.status !== 'unauthorized')
+    ).map((account) => account.id)
+    if (ids.length === 0) return false
+    await this.refreshMany(ids)
+    return true
   }
 
   async refreshMany(accountIds: string[]): Promise<SavedAccount[]> {
@@ -2005,6 +2017,15 @@ export class AccountService {
   }
 
   async warmupOne(accountId: string): Promise<WarmupOneResult> {
+    this.activeWarmups++
+    try {
+      return await this.warmupSavedAccount(accountId)
+    } finally {
+      this.activeWarmups--
+    }
+  }
+
+  private async warmupSavedAccount(accountId: string): Promise<WarmupOneResult> {
     const store = loadStore()
     const acc = store.accounts.find((a) => a.id === accountId)
     if (!acc) throw new Error('未找到账号')
@@ -2075,15 +2096,15 @@ export class AccountService {
     }
 
     if (authoritativeSnapshot) {
-      if (warmupEmail) acc.email = warmupEmail
-      if (authoritativeSnapshot.planType) acc.planType = authoritativeSnapshot.planType
-      else if (warmupPlanType) acc.planType = warmupPlanType
-      acc.lastQuotaSnapshot = authoritativeSnapshot
-      acc.status = 'ok'
-      acc.lastRefreshedAt = new Date().toISOString()
-      saveStore(store)
+      const account = this.patchStoredAccount(accountId, {
+        email: warmupEmail ?? acc.email,
+        planType: authoritativeSnapshot.planType ?? warmupPlanType,
+        lastQuotaSnapshot: authoritativeSnapshot,
+        status: 'ok',
+        lastRefreshedAt: new Date().toISOString()
+      })
       return {
-        account: acc,
+        account,
         mode: 'warmed',
         message: '已发送 hi，并同步到最新额度'
       }
@@ -2106,15 +2127,15 @@ export class AccountService {
         }
       }
 
-      if (warmupEmail) acc.email = warmupEmail
-      if (capturedSnapshot.planType) acc.planType = capturedSnapshot.planType
-      else if (warmupPlanType) acc.planType = warmupPlanType
-      acc.lastQuotaSnapshot = capturedSnapshot
-      acc.status = 'ok'
-      acc.lastRefreshedAt = new Date().toISOString()
-      saveStore(store)
+      const account = this.patchStoredAccount(accountId, {
+        email: warmupEmail ?? acc.email,
+        planType: capturedSnapshot.planType ?? warmupPlanType,
+        lastQuotaSnapshot: capturedSnapshot,
+        status: 'ok',
+        lastRefreshedAt: new Date().toISOString()
+      })
       return {
-        account: acc,
+        account,
         mode: 'warmed',
         message: '已发送 hi，但实时刷新失败，已回退到即时快照'
       }
@@ -2306,8 +2327,8 @@ export class AccountService {
       try {
         readRes = await client.readAccount(true)
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
-        const st: LiveSessionStatus = /401|unauthor|expired|token/i.test(msg) ? 'unauthorized' : 'app_server_failed'
+        const msg = messageFromUnknown(e)
+        const st: LiveSessionStatus = statusFromRefreshError(e)
         return base(st, { stderrHint: client.getLastStderrHint() || msg })
       }
       const { email, planType } = parseChatgptAccount(readRes)

@@ -34,7 +34,7 @@ export function LiveBanner({
 }
 
 export function LoginWaitHint({ onCancel, t }: { onCancel: () => void; t: TFn }) {
-  const hint = t('已清除旧登录记录并在内建窗口打开登录页，完成登录后会自动加入账号；未完成可点「取消登录」结束等待。')
+  const hint = t('请在登录窗口完成验证。')
   return (
     <div className="path-hint login-wait-hint">
       {hint}

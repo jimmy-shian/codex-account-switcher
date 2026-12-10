@@ -51,7 +51,8 @@ declare global {
   interface Window {
     codexSwitcher: {
       listAccounts: () => Promise<ListResult>
-      addViaLogin: (mode?: 'embedded') => Promise<ListResult>
+      onAccountsUpdated: (listener: () => void) => () => void
+      addViaLogin: (mode?: 'embedded', accountId?: string) => Promise<ListResult>
       addViaLoginCancel: () => Promise<void>
       clearLoginSession: () => Promise<void>
       importAuthJsonFile: () => Promise<ImportAuthJsonResponse>

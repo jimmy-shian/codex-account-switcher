@@ -98,6 +98,8 @@ export const AccountTable = memo(function AccountTable({
   t,
   onSort,
   onSwitch,
+  loginInProgress,
+  onRelogin,
   onRefreshRow,
   onWarmupRow,
   onDelete,
@@ -111,6 +113,8 @@ export const AccountTable = memo(function AccountTable({
   t: TFn
   onSort: (field: SortField) => void
   onSwitch: (id: string) => void
+  loginInProgress: boolean
+  onRelogin: (id: string) => void
   onRefreshRow: (id: string) => void
   onWarmupRow: (id: string, email: string) => void
   onDelete: (id: string, email: string) => void
@@ -153,6 +157,8 @@ export const AccountTable = memo(function AccountTable({
       <tbody>
         {rows.map((row) => {
           const a = row.account
+          const canRelogin = a.status === 'snapshot_corrupt' || a.status === 'unauthorized'
+          const reloginTitle = `${row.pill.text} · ${t('重新登录')} ${a.email}`
           const q = a.lastQuotaSnapshot
           const display = getQuotaDisplayWindows(q, locale)
           const resetCredits = resetCreditsText(q, locale)
@@ -171,27 +177,41 @@ export const AccountTable = memo(function AccountTable({
           return (
             <tr key={a.id} className={rowCls || undefined}>
               <td className="cell-account">
-                <div
-                  className="account-primary account-copy"
-                  title={t('点击复制账号')}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => onCopyEmail(a.email)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      onCopyEmail(a.email)
-                    }
-                  }}
-                >
-                  {row.quotaLoading ? null : (
-                    <span className={dotClassForPill(row.pill.cls)} title={row.pill.text} aria-label={row.pill.text} />
+                <div className="account-primary">
+                  {canRelogin && (
+                    <button
+                      type="button"
+                      className="status-relogin-dot"
+                      title={reloginTitle}
+                      aria-label={reloginTitle}
+                      disabled={loginInProgress}
+                      onClick={() => onRelogin(a.id)}
+                    >
+                      <span className={dotClassForPill(row.pill.cls)} aria-hidden />
+                    </button>
                   )}
-                  <span className="account-email" title={a.email}>
-                    {a.email}
-                  </span>
-                  {row.isActive ? <span className="plan-badge plan-badge-active">{t('当前')}</span> : null}
-                  <span className={row.planBadgeClass}>{row.planText}</span>
+                  <div
+                    className="account-primary account-copy"
+                    title={t('点击复制账号')}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onCopyEmail(a.email)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        onCopyEmail(a.email)
+                      }
+                    }}
+                  >
+                    {!canRelogin && !row.quotaLoading && (
+                      <span className={dotClassForPill(row.pill.cls)} title={row.pill.text} aria-label={row.pill.text} />
+                    )}
+                    <span className="account-email" title={a.email}>
+                      {a.email}
+                    </span>
+                    {row.isActive ? <span className="plan-badge plan-badge-active">{t('当前')}</span> : null}
+                    <span className={row.planBadgeClass}>{row.planText}</span>
+                  </div>
                 </div>
                 <div className="account-sub">AUTH | {(a.stableFingerprint ?? a.fingerprint).slice(0, 12).toUpperCase()}</div>
                 {resetCredits ? <div className="account-sub reset-credits-badge">{resetCredits}</div> : null}
@@ -235,7 +255,18 @@ export const AccountTable = memo(function AccountTable({
                 {row.nearestResetLabel ? <div className="expiry-source">{row.nearestResetLabel}</div> : null}
               </td>
               <td className="cell-status status-cell">
-                {row.quotaLoading ? (
+                {canRelogin ? (
+                  <button
+                    type="button"
+                    className={`${row.pill.cls} status-relogin`}
+                    title={reloginTitle}
+                    aria-label={reloginTitle}
+                    disabled={loginInProgress}
+                    onClick={() => onRelogin(a.id)}
+                  >
+                    {row.pill.text} · {t('重新登录')}
+                  </button>
+                ) : row.quotaLoading ? (
                   <span className="quota-cell-loading quota-cell-loading-inline" aria-label={t('刷新中')}>
                     <span className="quota-spinner" aria-hidden />
                   </span>

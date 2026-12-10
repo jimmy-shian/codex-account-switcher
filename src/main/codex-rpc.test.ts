@@ -45,6 +45,16 @@ describe('CodexRpcClient', () => {
     await assertion
   })
 
+  it('keeps a login completion received before the caller starts waiting', async () => {
+    const client = new CodexRpcClient('codex', 'home')
+    const rpc = client as unknown as { dispatchLine: (line: string) => void }
+    rpc.dispatchLine(JSON.stringify({
+      method: 'account/login/completed',
+      params: { loginId: 'login-1', success: true }
+    }))
+    await expect(client.waitLoginCompleted('login-1', 5000)).resolves.toEqual({ success: true, error: null })
+  })
+
   it('thread.path 缺失时按 threadId 从 sessions 目录读取 token_count 配额', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-rpc-test-'))
     dirs.push(home)
