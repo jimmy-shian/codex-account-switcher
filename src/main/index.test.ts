@@ -126,6 +126,8 @@ describe('main process lifecycle', () => {
     mocks.refreshAutomatically.mockResolvedValue(true)
     await boot()
     const win = mocks.windows[0]
+    expect(mocks.refreshAutomatically).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1500)
     expect(mocks.refreshAutomatically).toHaveBeenCalledOnce()
     expect(win.webContents.send).toHaveBeenCalledWith('accounts:updated')
 

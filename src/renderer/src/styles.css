@@ -214,6 +214,28 @@ body {
   filter: brightness(1.05);
 }
 
+.btn-switch-inactive {
+  background: #e2e8f0;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+}
+
+.btn-switch-inactive:hover:not(:disabled) {
+  background: #cbd5e1;
+  color: #0f172a;
+}
+
+[data-theme='dark'] .btn-switch-inactive {
+  background: #233044;
+  color: #9fb3d1;
+  border: 1px solid #334663;
+}
+
+[data-theme='dark'] .btn-switch-inactive:hover:not(:disabled) {
+  background: #2d3e58;
+  color: #dbeafe;
+}
+
 .btn-ghost {
   background: var(--btn-ghost-bg);
   color: var(--btn-ghost-text);
@@ -440,7 +462,7 @@ td:nth-child(4) {
 
 th:nth-child(5),
 td:nth-child(5) {
-  width: 44px;
+  width: 78px;
   white-space: nowrap;
 }
 

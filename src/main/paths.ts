@@ -1,10 +1,9 @@
-import { execFileSync } from 'child_process'
 import { app } from 'electron'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
 
-const CODEX_NAMES = ['codex.exe', 'codex.cmd', 'codex'] as const
+const CODEX_NAMES = ['codex.exe', 'codex.cmd', 'codex.bat', 'codex'] as const
 
 function firstExistingInDir(dir: string): string | null {
   for (const name of CODEX_NAMES) {
@@ -12,32 +11,6 @@ function firstExistingInDir(dir: string): string | null {
     if (fs.existsSync(p)) return p
   }
   return null
-}
-
-function resolveCodexViaWhere(): string | null {
-  if (process.platform !== 'win32') return null
-  try {
-    const out = execFileSync('where.exe', ['codex'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore']
-    }).trim()
-    const lines = out
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0)
-    const lower = (s: string) => s.toLowerCase()
-    const pick =
-      lines.find((l) => lower(l).endsWith('codex.exe')) ??
-      lines.find((l) => lower(l).endsWith('codex.cmd')) ??
-      lines.find((l) => lower(l).endsWith('codex.bat')) ??
-      lines.find((l) => /\.(exe|cmd|bat)$/i.test(l)) ??
-      lines[0]
-    if (!pick) return null
-    return fs.existsSync(pick) ? pick : null
-  } catch {
-    return null
-  }
 }
 
 const APPX_CACHE_TTL_MS = 60_000
@@ -127,9 +100,6 @@ export function resolveBundledCodexExe(): string | null {
 export function resolveSystemCodexExe(): string | null {
   const openAiCodex = resolveOpenAiCodexExe()
   if (openAiCodex) return openAiCodex
-
-  const viaWhere = resolveCodexViaWhere()
-  if (viaWhere) return viaWhere
 
   const pathEnv = process.env.PATH ?? ''
   const parts = pathEnv.split(path.delimiter)

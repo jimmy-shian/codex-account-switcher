@@ -1,6 +1,10 @@
 appId: com.local.codex-account-switcher
 productName: Codex切号器
 forceCodeSigning: false
+electronLanguages:
+  - zh-TW
+  - zh-CN
+  - en-US
 directories:
   output: release-fixed
   buildResources: build
@@ -40,5 +44,7 @@ portable:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  differentialPackage: false
+  include: build/installer.nsh
   installerIcon: build/icon.ico
   uninstallerIcon: build/icon.ico

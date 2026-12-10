@@ -292,7 +292,7 @@ export const AccountTable = memo(function AccountTable({
                   ) : (
                     <button
                       type="button"
-                      className="btn btn-sm btn-primary btn-action-primary"
+                      className="btn btn-sm btn-switch-inactive btn-action-primary"
                       onClick={() => onSwitch(a.id)}
                       title={t('切换')}
                       aria-label={t('切换')}

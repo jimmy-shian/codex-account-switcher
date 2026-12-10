@@ -46,12 +46,14 @@ const service = new AccountService()
 /** 縮到系統列後多久銷毀視窗進入休眠；期間內再開是瞬時的，超過後喚醒約需 1 秒 */
 const HIBERNATE_DELAY_MS = 10_000
 const AUTO_REFRESH_MS = 5 * 60_000
+const INITIAL_REFRESH_DELAY_MS = 1500
 
 let mainWindow: BrowserWindow | null = null
 let mainWindowReady = false
 let quitting = false
 let hibernateTimer: NodeJS.Timeout | null = null
 let autoRefreshTimer: NodeJS.Timeout | null = null
+let initialRefreshTimer: NodeJS.Timeout | null = null
 
 function cancelHibernate(): void {
   if (hibernateTimer != null) {
@@ -99,11 +101,10 @@ function isDebugMode(): boolean {
   return isDebugWarmupMode() || isDebugRefreshAllMode()
 }
 
-
-
 function isCliMode(): boolean {
   return process.argv.includes('--cli')
 }
+
 
 async function runDebugModeIfNeeded(): Promise<boolean> {
   if (isDebugRefreshAllMode()) {
@@ -496,7 +497,10 @@ function startApp(): void {
       createWindow()
       createTray({ showMainWindow, quitApp })
       autoRefreshTimer = setInterval(() => void runAutomaticRefresh(), AUTO_REFRESH_MS)
-      void runAutomaticRefresh()
+      initialRefreshTimer = setTimeout(() => {
+        initialRefreshTimer = null
+        void runAutomaticRefresh()
+      }, INITIAL_REFRESH_DELAY_MS)
       app.on('activate', () => {
         showMainWindow()
       })
@@ -522,6 +526,7 @@ if (isDebugMode() || isCliMode()) {
 app.on('before-quit', () => {
   quitting = true
   if (autoRefreshTimer) clearInterval(autoRefreshTimer)
+  if (initialRefreshTimer) clearTimeout(initialRefreshTimer)
   cancelHibernate()
   destroyTray()
 })
