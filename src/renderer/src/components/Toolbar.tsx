@@ -2,7 +2,7 @@ import { memo, useMemo } from 'react'
 import type { QuotaFilterCounts, QuotaFilterValue, TFn } from '../types'
 import { AnimatedSelect, type AnimatedSelectOption } from './AnimatedSelect'
 
-function ToolbarIcon({ kind }: { kind: 'add' | 'import' | 'warmup' | 'settings' }) {
+function ToolbarIcon({ kind }: { kind: 'add' | 'import' | 'warmup' | 'copy' | 'settings' }) {
   const common = {
     width: 14,
     height: 14,
@@ -38,6 +38,14 @@ function ToolbarIcon({ kind }: { kind: 'add' | 'import' | 'warmup' | 'settings' 
       </svg>
     )
   }
+  if (kind === 'copy') {
+    return (
+      <svg {...common}>
+        <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+      </svg>
+    )
+  }
   return (
     <svg {...common}>
       <circle cx="12" cy="12" r="3" />
@@ -55,7 +63,8 @@ export const Toolbar = memo(function Toolbar({
   onOpenSettings,
   onAdd,
   onImportLive,
-  onWarmup
+  onWarmup,
+  onCopyAgentPrompt
 }: {
   quotaFilter: QuotaFilterValue
   filterCounts: QuotaFilterCounts
@@ -66,6 +75,7 @@ export const Toolbar = memo(function Toolbar({
   onAdd: () => void
   onImportLive: () => void
   onWarmup: () => void
+  onCopyAgentPrompt: () => void
 }) {
   const filterOptions: AnimatedSelectOption<QuotaFilterValue>[] = useMemo(
     () => [
@@ -74,7 +84,6 @@ export const Toolbar = memo(function Toolbar({
       { value: 'empty', label: t(`无额度（${filterCounts.empty}）`) },
       { value: 'blocked', label: t(`封禁（${filterCounts.blocked}）`) }
     ],
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [filterCounts.all, filterCounts.available, filterCounts.empty, filterCounts.blocked]
   )
 
@@ -102,6 +111,10 @@ export const Toolbar = memo(function Toolbar({
         <button type="button" className="btn btn-toolbar" onClick={onWarmup} title={t('一键预热')} aria-label={t('一键预热')}>
           <ToolbarIcon kind="warmup" />
           <span className="btn-label">{t('一键预热')}</span>
+        </button>
+        <button type="button" className="btn btn-toolbar" onClick={onCopyAgentPrompt} title={t('複製提示詞')} aria-label={t('複製提示詞')}>
+          <ToolbarIcon kind="copy" />
+          <span className="btn-label">{t('複製提示詞')}</span>
         </button>
         <button
           type="button"

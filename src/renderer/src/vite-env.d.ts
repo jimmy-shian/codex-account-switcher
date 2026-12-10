@@ -85,6 +85,7 @@ declare global {
       startCodex: () => Promise<CodexLaunchResult>
       openCodexWindow: () => Promise<CodexLaunchResult>
       restartCodex: () => Promise<CodexRestartResult>
+      copyAgentPrompt: () => Promise<string>
     }
   }
 }

@@ -456,6 +456,11 @@ export default function App() {
         onAdd={() => void onLogin()}
         onImportLive={() => void onImportLive()}
         onWarmup={() => setWarmupConfirm({ mode: 'batch' })}
+        onCopyAgentPrompt={() => {
+          void window.codexSwitcher.copyAgentPrompt().then(() => {
+            showToast('已複製')
+          })
+        }}
       />
       <PathSettings
         codexExeOverride={paths.paths.codexExePathOverride}

@@ -42,5 +42,6 @@ contextBridge.exposeInMainWorld('codexSwitcher', {
   stopCodex: () => ipcRenderer.invoke('codex:stop'),
   startCodex: () => ipcRenderer.invoke('codex:start'),
   openCodexWindow: () => ipcRenderer.invoke('codex:openWindow'),
-  restartCodex: () => ipcRenderer.invoke('codex:restart')
+  restartCodex: () => ipcRenderer.invoke('codex:restart'),
+  copyAgentPrompt: () => ipcRenderer.invoke('app:copyAgentPrompt')
 })

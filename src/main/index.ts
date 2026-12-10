@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
@@ -32,6 +32,7 @@ import { isThemeMode } from '@shared/theme'
 import { isQuotaViewMode } from '@shared/types'
 import { invalidateCodexExeCache } from './paths'
 import { createTray, destroyTray, isTrayAvailable, notifyHiddenToTray, resolveAppIcon } from './tray'
+import { buildAgentPrompt, runCliCommand } from './local-api'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -99,6 +100,10 @@ function isDebugMode(): boolean {
 }
 
 
+
+function isCliMode(): boolean {
+  return process.argv.includes('--cli')
+}
 
 async function runDebugModeIfNeeded(): Promise<boolean> {
   if (isDebugRefreshAllMode()) {
@@ -462,6 +467,12 @@ function registerIpc(): void {
 
   ipcMain.handle('codex:openWindow', () => openCodexWindow())
 
+  ipcMain.handle('app:copyAgentPrompt', () => {
+    const prompt = buildAgentPrompt(process.execPath)
+    clipboard.writeText(prompt)
+    return prompt
+  })
+
   ipcMain.handle('codex:restart', async () => {
     return restartCodex()
   })
@@ -469,7 +480,15 @@ function registerIpc(): void {
 
 function startApp(): void {
   app.whenReady()
-    .then(() => runDebugModeIfNeeded())
+    .then(async () => {
+      if (isCliMode()) {
+        const { exitCode, output } = await runCliCommand(service, process.argv)
+        process.stdout.write(`${JSON.stringify(output, null, 2)}\n`)
+        app.exit(exitCode)
+        return true
+      }
+      return runDebugModeIfNeeded()
+    })
     .then((handled) => {
       if (handled) return
       Menu.setApplicationMenu(null)
@@ -491,7 +510,7 @@ function startApp(): void {
 
 // 關閉視窗會繼續常駐系統列；再次啟動時喚回原視窗，避免累積程序與圖示。
 // 除錯工作不建立視窗或圖示，保留獨立執行的能力。
-if (isDebugMode()) {
+if (isDebugMode() || isCliMode()) {
   startApp()
 } else if (app.requestSingleInstanceLock()) {
   app.on('second-instance', () => showMainWindow())
