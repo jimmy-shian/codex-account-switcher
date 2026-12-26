@@ -9,6 +9,7 @@ import {
   formatCountdown,
   getExpiryUrgency,
   getQuotaDisplayWindows,
+  planBadgeText,
   type ExpiryUrgency
 } from './quota-summary'
 
@@ -267,4 +268,60 @@ export function formatResetNoticeMessage(
     title: localize('额度即将重置', locale),
     body: parts.join(' · ')
   }
+}
+
+export interface TrayResetEntry {
+  accountId: string
+  email: string
+  label: string
+  isActive: boolean
+}
+
+export function buildTrayResetEntries(
+  accounts: SavedAccount[],
+  activeId: string | null,
+  locale: UiLocale,
+  nowSec: number,
+  limit = 6
+): TrayResetEntry[] {
+  const items = buildResetSoonItems(accounts, activeId, locale, nowSec)
+  const seen = new Set<string>()
+  const picked: ResetSoonItem[] = []
+  for (const item of items) {
+    if (seen.has(item.account.id)) continue
+    seen.add(item.account.id)
+    picked.push(item)
+    if (picked.length >= Math.max(0, limit)) break
+  }
+
+  const emailCounts = new Map<string, number>()
+  for (const item of accounts) {
+    const key = item.email.toLowerCase()
+    emailCounts.set(key, (emailCounts.get(key) ?? 0) + 1)
+  }
+
+  return picked.map((item) => {
+    const plan = planBadgeText(item.account.lastQuotaSnapshot?.planType ?? item.account.planType)
+    const duplicateEmail = (emailCounts.get(item.account.email.toLowerCase()) ?? 0) > 1
+    const ws = duplicateEmail && item.account.workspaceName ? ` ${item.account.workspaceName}` : ''
+    const quotaText =
+      item.kind === 'reset_credit'
+        ? `${item.sourceLabel} ${item.creditCount ?? 0}${localize('张', locale)}`
+        : item.remainingPercent == null
+          ? item.sourceLabel
+          : item.remainingPercent > 0
+            ? `${item.sourceLabel} ${item.remainingPercent}%`
+            : `${item.sourceLabel} ${localize('已用完', locale)}`
+    const parts = [
+      `${item.account.email} ${plan}${ws}`,
+      quotaText,
+      formatCountdown(item.resetsAt, nowSec, locale)
+    ].filter(Boolean)
+    return {
+      accountId: item.account.id,
+      email: item.account.email,
+      label: parts.join(' · '),
+      isActive: item.isActive
+    }
+  })
 }

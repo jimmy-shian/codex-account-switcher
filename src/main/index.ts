@@ -1,9 +1,9 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { AccountService } from './account-service'
-import type { AppPage, PathsSnapshot, ResetNotificationSettings } from '@shared/types'
+import type { AppPage, PathsSnapshot, ResetNotificationSettings, SavedAccount } from '@shared/types'
 import {
   getCodexPathSnapshot,
   listCodexProcesses,
@@ -30,6 +30,7 @@ import {
   setTheme
 } from './settings'
 import { isUiLocale } from '@shared/i18n'
+import { planBadgeText } from '@shared/quota-summary'
 import { isThemeMode } from '@shared/theme'
 import { isQuotaViewMode } from '@shared/types'
 import { invalidateCodexExeCache } from './paths'
@@ -57,10 +58,70 @@ let quitting = false
 let hibernateTimer: NodeJS.Timeout | null = null
 let autoRefreshTimer: NodeJS.Timeout | null = null
 let initialRefreshTimer: NodeJS.Timeout | null = null
+const TRAY_SWITCH_STALE_MS = 20_000
 let pendingNavigatePage: AppPage | null = null
+let traySwitching = false
+let traySwitchStartedAt = 0
+let cachedAccountsState: { accounts: SavedAccount[]; activeAccountId: string | null; liveAuthPresent: boolean } = {
+  accounts: [],
+  activeAccountId: null,
+  liveAuthPresent: false
+}
+const activeTrayNotifications = new Set<Notification>()
+
+function getAccountsListAndCache(): {
+  accounts: SavedAccount[]
+  activeAccountId: string | null
+  liveAuthPresent: boolean
+} {
+  cachedAccountsState = service.listAccounts()
+  return cachedAccountsState
+}
+
+function showTrayNotice(title: string, body: string): void {
+  if (!Notification.isSupported()) return
+  try {
+    const notice = new Notification({ title, body, icon: resolveAppIcon() })
+    activeTrayNotifications.add(notice)
+    notice.on('close', () => activeTrayNotifications.delete(notice))
+    notice.show()
+  } catch {
+    return
+  }
+}
+
+async function switchAccountFromTray(accountId: string): Promise<void> {
+  const now = Date.now()
+  if (traySwitching && now - traySwitchStartedAt < TRAY_SWITCH_STALE_MS) return
+  traySwitching = true
+  traySwitchStartedAt = now
+  try {
+    const result = await service.switchAccount(accountId)
+    const list = getAccountsListAndCache()
+    notifyAccountsUpdated()
+    if (!result.success) {
+      showTrayNotice(mainText('切换失败'), mainText(result.warning))
+      return
+    }
+    const target = list.accounts.find((item) => item.id === accountId)
+    const plan = target ? planBadgeText(target.lastQuotaSnapshot?.planType ?? target.planType) : ''
+    const restarted = await restartCodex()
+    const body = [target ? `${target.email} ${plan}`.trim() : '', restarted.launched ? '' : mainText(restarted.message)]
+      .filter(Boolean)
+      .join(' · ')
+    showTrayNotice(mainText('已切换'), body)
+  } catch (error) {
+    showTrayNotice(mainText('切换失败'), error instanceof Error ? error.message : String(error))
+  } finally {
+    if (traySwitchStartedAt === now) {
+      traySwitching = false
+      traySwitchStartedAt = 0
+    }
+  }
+}
 
 const resetNotifier = new ResetNotifier({
-  listAccounts: () => service.listAccounts().accounts,
+  listAccounts: () => getAccountsListAndCache().accounts,
   onOpenResetPage: () => navigateMainWindow('resets'),
   onForegroundNotice: (text) => {
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
@@ -298,6 +359,7 @@ function createWindow(): void {
 }
 
 function notifyAccountsUpdated(): void {
+  getAccountsListAndCache()
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('accounts:updated')
 }
 
@@ -313,7 +375,7 @@ async function runAutomaticRefresh(): Promise<void> {
 }
 
 function registerIpc(): void {
-  ipcMain.handle('accounts:list', () => service.listAccounts())
+  ipcMain.handle('accounts:list', () => getAccountsListAndCache())
 
   ipcMain.handle('accounts:addViaLogin', async (_e, mode?: unknown, accountId?: unknown) => {
     const normalized = mode === 'external' || mode === 'device' ? mode : 'embedded'
@@ -327,7 +389,7 @@ function registerIpc(): void {
         resetNotifier.checkNow()
       }).catch(() => {})
     })
-    return service.listAccounts()
+    return getAccountsListAndCache()
   })
 
   ipcMain.handle('accounts:addViaLoginCancel', () => {
@@ -358,7 +420,7 @@ function registerIpc(): void {
     const importSummary = await service.importAuthJsonFromPaths(filePaths)
     await service.refreshMany(importSummary.accountIds)
     resetNotifier.checkNow()
-    return { ...service.listAccounts(), importSummary }
+    return { ...getAccountsListAndCache(), importSummary }
   })
 
   ipcMain.handle('accounts:exportAuthJsonFile', async (e) => {
@@ -379,31 +441,31 @@ function registerIpc(): void {
 
   ipcMain.handle('accounts:switch', async (_e, accountId: string) => {
     const result = await service.switchAccount(accountId)
-    const list = service.listAccounts()
+    const list = getAccountsListAndCache()
     return { ...result, ...list }
   })
 
   ipcMain.handle('accounts:refreshOne', async (_e, accountId: string) => {
     await service.refreshOne(accountId)
     resetNotifier.checkNow()
-    return service.listAccounts()
+    return getAccountsListAndCache()
   })
 
   ipcMain.handle('accounts:refreshAll', async () => {
     await service.refreshAll()
     resetNotifier.checkNow()
-    return service.listAccounts()
+    return getAccountsListAndCache()
   })
 
   ipcMain.handle('accounts:warmupNeverRefreshed', async () => {
     const warmup = await service.warmupNeverRefreshed()
-    return { ...warmup, ...service.listAccounts() }
+    return { ...warmup, ...getAccountsListAndCache() }
   })
 
   ipcMain.handle('accounts:warmupOne', async (_e, accountId: string) => {
     const result = await service.warmupOne(accountId)
     return {
-      ...service.listAccounts(),
+      ...getAccountsListAndCache(),
       warmupMode: result.mode,
       warmupMessage: result.message
     }
@@ -411,29 +473,29 @@ function registerIpc(): void {
 
   ipcMain.handle('accounts:refreshLive', async () => {
     const live = await service.refreshLive()
-    return { live, ...service.listAccounts() }
+    return { live, ...getAccountsListAndCache() }
   })
 
   ipcMain.handle('accounts:importLive', async () => {
     await service.importLive()
     resetNotifier.checkNow()
-    return service.listAccounts()
+    return getAccountsListAndCache()
   })
 
   ipcMain.handle('accounts:updateNickname', (_e, accountId: string, nickname: string) => {
     service.updateNickname(accountId, nickname)
-    return service.listAccounts()
+    return getAccountsListAndCache()
   })
 
   ipcMain.handle('accounts:reorder', (_e, accountIds: string[]) => {
     service.reorderAccounts(accountIds)
-    return service.listAccounts()
+    return getAccountsListAndCache()
   })
 
   ipcMain.handle('accounts:delete', (_e, accountId: string) => {
     const deleted = service.deleteAccount(accountId)
     if (!deleted) throw new Error(mainText('未找到账号'))
-    return service.listAccounts()
+    return getAccountsListAndCache()
   })
 
   ipcMain.handle('settings:getLocale', () => getLocale())
@@ -554,7 +616,14 @@ function startApp(): void {
       Menu.setApplicationMenu(null)
       registerIpc()
       createWindow()
-      createTray({ showMainWindow, quitApp })
+      getAccountsListAndCache()
+      createTray({
+        showMainWindow,
+        openResetPage: () => navigateMainWindow('resets'),
+        listAccounts: () => cachedAccountsState,
+        switchAccount: switchAccountFromTray,
+        quitApp
+      })
       resetNotifier.start()
       autoRefreshTimer = setInterval(() => void runAutomaticRefresh(), AUTO_REFRESH_MS)
       initialRefreshTimer = setTimeout(() => {

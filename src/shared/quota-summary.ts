@@ -1,6 +1,17 @@
 import type { QuotaBucketRow, QuotaSnapshot, QuotaWindow } from './types'
 import { localize, type UiLocale } from './i18n'
 
+export function planBadgeText(planType: string | null | undefined): string {
+  const p = String(planType ?? '')
+    .trim()
+    .toUpperCase()
+  if (!p) return 'UNKNOWN'
+  if (p.includes('BUSINESS')) return 'BUSINESS'
+  if (p.includes('ENTERPRISE')) return 'ENTERPRISE'
+  if (p === 'EDUCATION' || p === 'EDU') return 'EDU'
+  return p
+}
+
 /** API 返回的 usedPercent 按「已使用占比」理解，转为剩余百分比 */
 export function remainingPercentFromUsed(usedPercent: number | null | undefined): number | null {
   if (usedPercent == null || Number.isNaN(usedPercent)) return null

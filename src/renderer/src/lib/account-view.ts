@@ -1,6 +1,6 @@
 import type { ImportAuthJsonSummary, LiveSessionInfo, QuotaSnapshot, SavedAccount } from '@shared/types'
 import type { UiLocale } from '@shared/i18n'
-import { getQuotaDisplayWindows } from '@shared/quota-summary'
+import { getQuotaDisplayWindows, planBadgeText } from '@shared/quota-summary'
 import type { QuotaFilterCounts, QuotaFilterValue, TFn } from '../types'
 
 /** Electron 會把 IPC 例外包成 "Error invoking remote method ..."，顯示前先剝掉這層前綴 */
@@ -13,16 +13,7 @@ export function messageFromUnknown(e: unknown): string {
   return cleanErrorMessage(e instanceof Error ? e.message : String(e))
 }
 
-export function planBadgeText(planType: string | null | undefined): string {
-  const p = String(planType ?? '')
-    .trim()
-    .toUpperCase()
-  if (!p) return 'UNKNOWN'
-  if (p.includes('BUSINESS')) return 'BUSINESS'
-  if (p.includes('ENTERPRISE')) return 'ENTERPRISE'
-  if (p === 'EDUCATION' || p === 'EDU') return 'EDU'
-  return p
-}
+export { planBadgeText }
 
 export function planBadgeClass(planText: string): string {
   if (planText === 'PLUS') return 'plan-badge plan-badge-plus'

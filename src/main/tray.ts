@@ -1,18 +1,69 @@
-import { Menu, nativeImage, Tray, type NativeImage } from 'electron'
+import { Menu, nativeImage, Tray, type MenuItemConstructorOptions, type NativeImage } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import { mainText } from './settings'
+import { buildTrayResetEntries } from '@shared/reset-notify'
+import type { SavedAccount } from '@shared/types'
+import { getLocale, mainText } from './settings'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 export interface TrayHost {
   showMainWindow: () => void
+  openResetPage: () => void
+  listAccounts: () => { accounts: SavedAccount[]; activeAccountId: string | null }
+  switchAccount: (accountId: string) => void | Promise<void>
   quitApp: () => void
 }
 
 let tray: Tray | null = null
 let balloonShown = false
+let menuOpening = false
+
+function defer(action: () => void): void {
+  setImmediate(() => {
+    try {
+      action()
+    } catch {
+      return
+    }
+  })
+}
+
+function escapeMenuLabel(text: string): string {
+  return text.replace(/&/g, '&&')
+}
+
+export function buildTrayMenuTemplate(
+  host: TrayHost,
+  nowSec = Math.floor(Date.now() / 1000)
+): MenuItemConstructorOptions[] {
+  const locale = getLocale()
+  const { accounts, activeAccountId } = host.listAccounts()
+  const entries = buildTrayResetEntries(accounts, activeAccountId, locale, nowSec)
+  const resetItems: MenuItemConstructorOptions[] =
+    entries.length === 0
+      ? [{ label: mainText('无即将重置账号'), enabled: false }]
+      : entries.map((entry) => ({
+          label: escapeMenuLabel(entry.label),
+          type: 'checkbox',
+          checked: entry.isActive,
+          click: () =>
+            defer(() => {
+              if (entry.isActive) host.showMainWindow()
+              else void host.switchAccount(entry.accountId)
+            })
+        }))
+
+  return [
+    { label: mainText('显示主窗口'), click: () => defer(() => host.showMainWindow()) },
+    { label: mainText('即将重置'), click: () => defer(() => host.openResetPage()) },
+    { type: 'separator' },
+    ...resetItems,
+    { type: 'separator' },
+    { label: mainText('退出'), click: () => defer(() => host.quitApp()) }
+  ]
+}
 
 export function resolveAppIcon(): string {
   const iconName = process.platform === 'win32' ? 'icon.ico' : 'icon.png'
@@ -43,13 +94,18 @@ export function createTray(host: TrayHost): void {
   }
   tray.setToolTip(mainText('Codex 切号器'))
   tray.on('click', () => host.showMainWindow())
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: mainText('显示主窗口'), click: () => host.showMainWindow() },
-      { type: 'separator' },
-      { label: mainText('退出'), click: () => host.quitApp() }
-    ])
-  )
+  tray.on('right-click', () => {
+    if (!tray || menuOpening) return
+    menuOpening = true
+    try {
+      const menu = Menu.buildFromTemplate(buildTrayMenuTemplate(host))
+      tray.popUpContextMenu(menu)
+    } catch {
+      return
+    } finally {
+      menuOpening = false
+    }
+  })
 }
 
 export function notifyHiddenToTray(): void {
@@ -67,6 +123,7 @@ export function notifyHiddenToTray(): void {
 }
 
 export function destroyTray(): void {
+  menuOpening = false
   try {
     tray?.destroy()
   } catch {

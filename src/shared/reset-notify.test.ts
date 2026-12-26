@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { SavedAccount } from '@shared/types'
 import {
   buildResetSoonItems,
+  buildTrayResetEntries,
   collectDueResetNotices,
   formatCountdownPrecise,
   formatResetNoticeMessage,
@@ -146,5 +147,45 @@ describe('reset-notify', () => {
       enabled: false,
       thresholdsMins: [60, 360]
     })
+  })
+
+  it('builds deduplicated tray entries distinguishing duplicate email workspaces', () => {
+    const accounts = [
+      makeAccount('plus-1', 'c109154330@nkust.edu.tw', {
+        planType: 'plus',
+        lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
+          primary: { usedPercent: 76, resetsAt: now + 3600, windowDurationMins: 300 },
+          secondary: { usedPercent: 43, resetsAt: now + 7200, windowDurationMins: 10080 },
+          credits: null,
+          planType: 'plus',
+          refreshedAt: ''
+        }
+      }),
+      makeAccount('team-1', 'c109154330@nkust.edu.tw', {
+        planType: 'team',
+        workspaceName: 'Nkust-shian',
+        lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
+          primary: { usedPercent: 100, resetsAt: now + 1800, windowDurationMins: 300 },
+          secondary: null,
+          credits: null,
+          planType: 'team',
+          refreshedAt: ''
+        }
+      })
+    ]
+
+    const entries = buildTrayResetEntries(accounts, 'plus-1', 'zh-TW', now, 6)
+    expect(entries).toHaveLength(2)
+    expect(entries[0]).toMatchObject({ accountId: 'plus-1', isActive: true })
+    expect(entries[0].label).toContain('PLUS')
+    expect(entries[0].label).toContain('5小時 24%')
+    expect(entries[0].label).toContain('1時後重設')
+    expect(entries[1]).toMatchObject({ accountId: 'team-1', isActive: false })
+    expect(entries[1].label).toContain('TEAM Nkust-shian')
+    expect(entries[1].label).toContain('已用完')
   })
 })
