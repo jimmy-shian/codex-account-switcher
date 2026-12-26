@@ -27,12 +27,11 @@ export interface LocalApiAccountView {
 export function computeRemainingPercent(account: SavedAccount): number | null {
   const snapshot = account.lastQuotaSnapshot
   if (!snapshot) return null
-  const windows = [snapshot.primary, snapshot.secondary].filter((w): w is NonNullable<typeof w> => Boolean(w))
-  if (windows.length === 0) return null
-  let minRemaining = 100
-  for (const w of windows) {
+  let minRemaining: number | null = null
+  for (const w of [snapshot.primary, snapshot.secondary]) {
+    if (w?.usedPercent == null) continue
     const remaining = Math.max(0, Math.min(100, 100 - w.usedPercent))
-    if (remaining < minRemaining) minRemaining = remaining
+    if (minRemaining == null || remaining < minRemaining) minRemaining = remaining
   }
   return minRemaining
 }

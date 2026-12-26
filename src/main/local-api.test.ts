@@ -22,10 +22,13 @@ function makeAccount(overrides: Partial<SavedAccount> = {}): SavedAccount {
     stableFingerprint: 'sfp-1',
     status: 'ok',
     lastQuotaSnapshot: {
+      limitId: 'codex',
+      limitName: null,
       primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: null },
       secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAt: null },
       credits: null,
-      fetchedAt: '2026-01-01T00:00:00.000Z'
+      planType: 'plus',
+      refreshedAt: '2026-01-01T00:00:00.000Z'
     },
     ...overrides
   }
@@ -43,7 +46,7 @@ function createFakeService(accounts: SavedAccount[], initialActiveId: string | n
       const hit = accounts.find((a) => a.id === accountId)
       if (!hit) return { success: false, activeAccountId: activeId, backupPath: null, warning: 'not found' }
       activeId = hit.id
-      return { success: true, activeAccountId: activeId, backupPath: null }
+      return { success: true, activeAccountId: activeId, backupPath: null, warning: '' }
     }),
     refreshOne: vi.fn(async (accountId: string) => {
       const hit = accounts.find((a) => a.id === accountId)
@@ -58,10 +61,13 @@ describe('local-api helpers', () => {
   it('computes minimum remaining percent across windows', () => {
     const acc = makeAccount({
       lastQuotaSnapshot: {
+        limitId: 'codex',
+        limitName: null,
         primary: { usedPercent: 75, windowDurationMins: 300, resetsAt: null },
         secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: null },
         credits: null,
-        fetchedAt: '2026-01-01T00:00:00.000Z'
+        planType: 'plus',
+        refreshedAt: '2026-01-01T00:00:00.000Z'
       }
     })
     expect(computeRemainingPercent(acc)).toBe(25)
@@ -73,10 +79,13 @@ describe('local-api helpers', () => {
         id: 'acc-1',
         email: 'a@example.com',
         lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
           primary: { usedPercent: 80, windowDurationMins: 300, resetsAt: null },
           secondary: null,
           credits: null,
-          fetchedAt: '2026-01-01T00:00:00.000Z'
+          planType: 'plus',
+          refreshedAt: '2026-01-01T00:00:00.000Z'
         }
       }),
       makeAccount({
@@ -84,20 +93,26 @@ describe('local-api helpers', () => {
         email: 'b@example.com',
         status: 'unauthorized',
         lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
           primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: null },
           secondary: null,
           credits: null,
-          fetchedAt: '2026-01-01T00:00:00.000Z'
+          planType: 'plus',
+          refreshedAt: '2026-01-01T00:00:00.000Z'
         }
       }),
       makeAccount({
         id: 'acc-3',
         email: 'c@example.com',
         lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
           primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: null },
           secondary: null,
           credits: null,
-          fetchedAt: '2026-01-01T00:00:00.000Z'
+          planType: 'plus',
+          refreshedAt: '2026-01-01T00:00:00.000Z'
         }
       })
     ]
@@ -127,10 +142,13 @@ describe('CLI command runner', () => {
         id: 'acc-2',
         email: 'b@example.com',
         lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
           primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: null },
           secondary: null,
           credits: null,
-          fetchedAt: '2026-01-01T00:00:00.000Z'
+          planType: 'plus',
+          refreshedAt: '2026-01-01T00:00:00.000Z'
         }
       })
     ]
