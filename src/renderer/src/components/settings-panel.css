@@ -108,3 +108,53 @@
   font-size: 13px;
   line-height: 1.4;
 }
+
+.settings-notify-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+  width: fit-content;
+}
+
+.settings-notify-toggle input[type='checkbox'] {
+  width: auto;
+  margin: 0;
+  cursor: pointer;
+}
+
+.settings-threshold-group {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.settings-threshold-btn {
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.settings-threshold-btn.is-checked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+[data-theme='dark'] .settings-threshold-btn.is-checked {
+  color: #9dbcff;
+}
+
+.settings-threshold-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

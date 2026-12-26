@@ -3,6 +3,7 @@
 import type { UiLocale } from '@shared/i18n'
 import type { ThemeMode } from '@shared/theme'
 import type {
+  AppPage,
   CodexLaunchResult,
   CodexProcessInfo,
   CodexRestartResult,
@@ -14,6 +15,7 @@ import type {
   LoginMode,
   PathsSnapshot,
   QuotaViewMode,
+  ResetNotificationSettings,
   SavedAccount,
   SwitchResult
 } from '@shared/types'
@@ -53,6 +55,9 @@ declare global {
     codexSwitcher: {
       listAccounts: () => Promise<ListResult>
       onAccountsUpdated: (listener: () => void) => () => void
+      onNavigate: (listener: (page: AppPage) => void) => () => void
+      onResetNotice: (listener: (text: string) => void) => () => void
+      consumePendingNavigate: () => Promise<AppPage | null>
       addViaLogin: (mode?: LoginMode, accountId?: string) => Promise<ListResult>
       addViaLoginCancel: () => Promise<void>
       isLoginInProgress: () => Promise<boolean>
@@ -75,6 +80,8 @@ declare global {
       setTheme: (theme: ThemeMode) => Promise<ThemeMode>
       getQuotaViewMode: () => Promise<QuotaViewMode>
       setQuotaViewMode: (mode: QuotaViewMode) => Promise<QuotaViewMode>
+      getResetNotifySettings: () => Promise<ResetNotificationSettings>
+      setResetNotifySettings: (patch: Partial<ResetNotificationSettings>) => Promise<ResetNotificationSettings>
       getProxyUrl: () => Promise<string>
       setProxyUrl: (proxyUrl: string) => Promise<string>
       getPaths: () => Promise<PathsSnapshot>

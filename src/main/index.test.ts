@@ -38,18 +38,30 @@ vi.mock('electron', async () => {
     dialog: {},
     ipcMain: { handle: vi.fn() },
     Menu: { setApplicationMenu: vi.fn() },
+    Notification: Object.assign(
+      class extends EventEmitter {
+        show = vi.fn()
+      },
+      { isSupported: () => false }
+    ),
     nativeTheme: { shouldUseDarkColors: false }
   }
 })
 vi.mock('./account-service', () => ({
   AccountService: class {
+    listAccounts = vi.fn(() => ({ accounts: [], activeAccountId: null, liveAuthPresent: false }))
     refreshAll = mocks.refreshAll
     refreshAutomatically = mocks.refreshAutomatically
   }
 }))
 vi.mock('./codex-process', () => ({}))
 vi.mock('./paths', () => ({ invalidateCodexExeCache: vi.fn() }))
-vi.mock('./settings', () => ({ getTheme: () => 'system', mainText: (text: string) => text }))
+vi.mock('./settings', () => ({
+  getLocale: () => 'zh-CN',
+  getResetNotifySettings: () => ({ enabled: false, thresholdsMins: [] }),
+  getTheme: () => 'system',
+  mainText: (text: string) => text
+}))
 vi.mock('./tray', () => ({
   createTray: mocks.createTray,
   destroyTray: mocks.destroyTray,

@@ -3,7 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { AccountService } from './account-service'
-import type { PathsSnapshot } from '@shared/types'
+import type { AppPage, PathsSnapshot, ResetNotificationSettings } from '@shared/types'
 import {
   getCodexPathSnapshot,
   listCodexProcesses,
@@ -16,6 +16,7 @@ import {
   getLocale,
   getProxyUrl,
   getQuotaViewMode,
+  getResetNotifySettings,
   getTheme,
   isCodexTerminal,
   mainText,
@@ -25,6 +26,7 @@ import {
   setLocale,
   setProxyUrl,
   setQuotaViewMode,
+  setResetNotifySettings,
   setTheme
 } from './settings'
 import { isUiLocale } from '@shared/i18n'
@@ -33,6 +35,7 @@ import { isQuotaViewMode } from '@shared/types'
 import { invalidateCodexExeCache } from './paths'
 import { createTray, destroyTray, isTrayAvailable, notifyHiddenToTray, resolveAppIcon } from './tray'
 import { buildAgentPrompt, runCliCommand } from './local-api'
+import { ResetNotifier } from './reset-notifier'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -54,6 +57,32 @@ let quitting = false
 let hibernateTimer: NodeJS.Timeout | null = null
 let autoRefreshTimer: NodeJS.Timeout | null = null
 let initialRefreshTimer: NodeJS.Timeout | null = null
+let pendingNavigatePage: AppPage | null = null
+
+const resetNotifier = new ResetNotifier({
+  listAccounts: () => service.listAccounts().accounts,
+  onOpenResetPage: () => navigateMainWindow('resets'),
+  onForegroundNotice: (text) => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+      mainWindow.webContents.send('reset:notice', text)
+    }
+  }
+})
+
+function flushPendingNavigate(): void {
+  if (!pendingNavigatePage || !mainWindow || mainWindow.isDestroyed()) return
+  const page = pendingNavigatePage
+  pendingNavigatePage = null
+  mainWindow.webContents.send('app:navigate', page)
+}
+
+function navigateMainWindow(page: AppPage): void {
+  pendingNavigatePage = page
+  showMainWindow()
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindowReady) {
+    flushPendingNavigate()
+  }
+}
 
 function cancelHibernate(): void {
   if (hibernateTimer != null) {
@@ -231,6 +260,7 @@ function createWindow(): void {
         /* ignore */
       }
     }
+    flushPendingNavigate()
   })
   // 保險：若 ready-to-show 因載入失敗沒觸發，3s 後強制顯示避免黑窗
   // 注意：主進程是 Node 環境，沒有 window，用全域 setTimeout
@@ -273,7 +303,10 @@ function notifyAccountsUpdated(): void {
 
 async function runAutomaticRefresh(): Promise<void> {
   try {
-    if (await service.refreshAutomatically()) notifyAccountsUpdated()
+    if (await service.refreshAutomatically()) {
+      notifyAccountsUpdated()
+      resetNotifier.checkNow()
+    }
   } catch (error) {
     process.stderr.write(`Automatic quota refresh failed: ${error instanceof Error ? error.message : String(error)}\n`)
   }
@@ -289,7 +322,10 @@ function registerIpc(): void {
     }
     const account = await service.addViaLogin(normalized, accountId)
     setImmediate(() => {
-      void service.refreshOne(account.id).then(notifyAccountsUpdated).catch(() => {})
+      void service.refreshOne(account.id).then(() => {
+        notifyAccountsUpdated()
+        resetNotifier.checkNow()
+      }).catch(() => {})
     })
     return service.listAccounts()
   })
@@ -321,6 +357,7 @@ function registerIpc(): void {
     }
     const importSummary = await service.importAuthJsonFromPaths(filePaths)
     await service.refreshMany(importSummary.accountIds)
+    resetNotifier.checkNow()
     return { ...service.listAccounts(), importSummary }
   })
 
@@ -348,11 +385,13 @@ function registerIpc(): void {
 
   ipcMain.handle('accounts:refreshOne', async (_e, accountId: string) => {
     await service.refreshOne(accountId)
+    resetNotifier.checkNow()
     return service.listAccounts()
   })
 
   ipcMain.handle('accounts:refreshAll', async () => {
     await service.refreshAll()
+    resetNotifier.checkNow()
     return service.listAccounts()
   })
 
@@ -377,6 +416,7 @@ function registerIpc(): void {
 
   ipcMain.handle('accounts:importLive', async () => {
     await service.importLive()
+    resetNotifier.checkNow()
     return service.listAccounts()
   })
 
@@ -425,6 +465,21 @@ function registerIpc(): void {
   ipcMain.handle('settings:setQuotaViewMode', (_e, mode: unknown) => {
     if (isQuotaViewMode(mode)) return setQuotaViewMode(mode)
     return getQuotaViewMode()
+  })
+
+  ipcMain.handle('settings:getResetNotify', () => getResetNotifySettings())
+
+  ipcMain.handle('settings:setResetNotify', (_e, patch: unknown) => {
+    const input = patch && typeof patch === 'object' ? (patch as Partial<ResetNotificationSettings>) : {}
+    const next = setResetNotifySettings(input)
+    resetNotifier.checkNow()
+    return next
+  })
+
+  ipcMain.handle('app:consumePendingNavigate', () => {
+    const page = pendingNavigatePage
+    pendingNavigatePage = null
+    return page
   })
 
   ipcMain.handle('paths:get', () => buildPathsSnapshot())
@@ -500,6 +555,7 @@ function startApp(): void {
       registerIpc()
       createWindow()
       createTray({ showMainWindow, quitApp })
+      resetNotifier.start()
       autoRefreshTimer = setInterval(() => void runAutomaticRefresh(), AUTO_REFRESH_MS)
       initialRefreshTimer = setTimeout(() => {
         initialRefreshTimer = null
@@ -529,6 +585,7 @@ if (isDebugMode() || isCliMode()) {
 
 app.on('before-quit', () => {
   quitting = true
+  resetNotifier.stop()
   if (autoRefreshTimer) clearInterval(autoRefreshTimer)
   if (initialRefreshTimer) clearTimeout(initialRefreshTimer)
   cancelHibernate()

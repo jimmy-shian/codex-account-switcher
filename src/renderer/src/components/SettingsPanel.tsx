@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react'
 import { UI_LOCALE_LABELS, UI_LOCALES, type UiLocale } from '@shared/i18n'
+import { AVAILABLE_RESET_NOTIFY_THRESHOLDS, formatThresholdLabel } from '@shared/reset-notify'
 import { THEME_MODES, themeModeLabel, type ThemeMode } from '@shared/theme'
+import type { ResetNotificationSettings } from '@shared/types'
 import type { TFn } from '../types'
 import { AnimatedSelect, type AnimatedSelectOption } from './AnimatedSelect'
 import './settings-panel.css'
@@ -13,6 +15,7 @@ export function SettingsPanel({
   locale,
   proxyUrl,
   proxySaving,
+  resetNotify,
   hasAccounts,
   t,
   onClose,
@@ -20,6 +23,7 @@ export function SettingsPanel({
   onChangeLocale,
   onChangeProxy,
   onSaveProxy,
+  onChangeResetNotify,
   onImportAuthJson,
   onExportAuthJson
 }: {
@@ -30,6 +34,7 @@ export function SettingsPanel({
   locale: UiLocale
   proxyUrl: string
   proxySaving: boolean
+  resetNotify: ResetNotificationSettings
   hasAccounts: boolean
   t: TFn
   onClose: () => void
@@ -37,6 +42,7 @@ export function SettingsPanel({
   onChangeLocale: (value: UiLocale) => void
   onChangeProxy: (value: string) => void
   onSaveProxy: () => void
+  onChangeResetNotify: (patch: Partial<ResetNotificationSettings>) => void
   onImportAuthJson: () => void
   onExportAuthJson: () => void
 }) {
@@ -127,6 +133,41 @@ export function SettingsPanel({
             </button>
           </div>
           <div className="settings-hint">{t('留空表示直连，不使用 Proxy')}</div>
+        </div>
+
+        <div className="settings-section">
+          <div className="settings-section-title">{t('重置通知')}</div>
+          <label className="settings-notify-toggle">
+            <input
+              type="checkbox"
+              checked={resetNotify.enabled}
+              onChange={(e) => onChangeResetNotify({ enabled: e.target.checked })}
+            />
+            <span>{resetNotify.enabled ? t('已开启') : t('已关闭')}</span>
+          </label>
+          <div className="settings-threshold-group" role="group" aria-label={t('通知时间')}>
+            {AVAILABLE_RESET_NOTIFY_THRESHOLDS.map((mins) => {
+              const checked = resetNotify.thresholdsMins.includes(mins)
+              const toggle = () => {
+                const next = checked
+                  ? resetNotify.thresholdsMins.filter((item) => item !== mins)
+                  : [...resetNotify.thresholdsMins, mins].sort((a, b) => a - b)
+                onChangeResetNotify({ thresholdsMins: next })
+              }
+              return (
+                <button
+                  key={mins}
+                  type="button"
+                  disabled={!resetNotify.enabled}
+                  className={`settings-threshold-btn${checked ? ' is-checked' : ''}`}
+                  aria-pressed={checked}
+                  onClick={toggle}
+                >
+                  {formatThresholdLabel(mins, locale)}
+                </button>
+              )
+            })}
+          </div>
         </div>
 
         <div className="settings-section">

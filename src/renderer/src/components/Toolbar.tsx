@@ -1,4 +1,5 @@
 import { memo, useMemo } from 'react'
+import type { AppPage } from '@shared/types'
 import type { QuotaFilterCounts, QuotaFilterValue, TFn } from '../types'
 import { AnimatedSelect, type AnimatedSelectOption } from './AnimatedSelect'
 
@@ -55,10 +56,13 @@ function ToolbarIcon({ kind }: { kind: 'add' | 'import' | 'warmup' | 'copy' | 's
 }
 
 export const Toolbar = memo(function Toolbar({
+  activePage,
+  resetSoonCount,
   quotaFilter,
   filterCounts,
   busy,
   t,
+  onChangePage,
   onChangeFilter,
   onOpenSettings,
   onAdd,
@@ -66,10 +70,13 @@ export const Toolbar = memo(function Toolbar({
   onWarmup,
   onCopyAgentPrompt
 }: {
+  activePage: AppPage
+  resetSoonCount: number
   quotaFilter: QuotaFilterValue
   filterCounts: QuotaFilterCounts
   busy: boolean
   t: TFn
+  onChangePage: (page: AppPage) => void
   onChangeFilter: (value: QuotaFilterValue) => void
   onOpenSettings: () => void
   onAdd: () => void
@@ -84,20 +91,39 @@ export const Toolbar = memo(function Toolbar({
       { value: 'empty', label: t(`无额度（${filterCounts.empty}）`) },
       { value: 'blocked', label: t(`封禁（${filterCounts.blocked}）`) }
     ],
-    [filterCounts.all, filterCounts.available, filterCounts.empty, filterCounts.blocked]
+    [filterCounts.all, filterCounts.available, filterCounts.empty, filterCounts.blocked, t]
   )
 
   return (
     <header className="toolbar">
       <div className="toolbar-left">
         <span className="toolbar-title">{t('Codex 切号器')}</span>
-        <AnimatedSelect
-          className="animated-select-filter"
-          ariaLabel={t('额度筛选')}
-          value={quotaFilter}
-          options={filterOptions}
-          onChange={onChangeFilter}
-        />
+        <nav className="view-tabs" aria-label={t('页面切换')}>
+          <button
+            type="button"
+            className={`view-tab${activePage === 'accounts' ? ' is-active' : ''}`}
+            onClick={() => onChangePage('accounts')}
+          >
+            {t('账号列表')}
+          </button>
+          <button
+            type="button"
+            className={`view-tab${activePage === 'resets' ? ' is-active' : ''}`}
+            onClick={() => onChangePage('resets')}
+          >
+            <span>{t('即将重置')}</span>
+            {resetSoonCount > 0 ? <span className="view-tab-count">{resetSoonCount}</span> : null}
+          </button>
+        </nav>
+        {activePage === 'accounts' ? (
+          <AnimatedSelect
+            className="animated-select-filter"
+            ariaLabel={t('额度筛选')}
+            value={quotaFilter}
+            options={filterOptions}
+            onChange={onChangeFilter}
+          />
+        ) : null}
       </div>
       <div className="toolbar-actions">
         <button type="button" className="btn btn-toolbar" onClick={onAdd} title={t('添加账号')} aria-label={t('添加账号')}>

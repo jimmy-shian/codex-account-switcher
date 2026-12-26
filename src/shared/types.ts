@@ -52,6 +52,27 @@ export interface QuotaSnapshot {
 
 export type LoginMode = 'embedded' | 'external' | 'device'
 
+export type AppPage = 'accounts' | 'resets'
+
+export type ResetWindowKind = '5h' | '7d' | 'extra' | 'reset_credit'
+
+export interface ResetNotificationSettings {
+  enabled: boolean
+  thresholdsMins: number[]
+}
+
+export interface ResetNoticeEvent {
+  key: string
+  accountId: string
+  email: string
+  kind: ResetWindowKind
+  sourceLabel: string
+  resetsAt: number
+  remaining: number | null
+  creditCount?: number | null
+  thresholdMins: number
+}
+
 export interface SavedAccount {
   id: string
   email: string

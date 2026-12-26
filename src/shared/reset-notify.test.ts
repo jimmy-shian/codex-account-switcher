@@ -1,0 +1,150 @@
+import { describe, expect, it } from 'vitest'
+import type { SavedAccount } from '@shared/types'
+import {
+  buildResetSoonItems,
+  collectDueResetNotices,
+  formatCountdownPrecise,
+  formatResetNoticeMessage,
+  normalizeResetNotifySettings
+} from './reset-notify'
+
+function makeAccount(id: string, email: string, overrides: Partial<SavedAccount> = {}): SavedAccount {
+  return {
+    id,
+    email,
+    planType: 'plus',
+    nickname: '',
+    fingerprint: `fp-${id}`,
+    encryptedAuthBlobRef: `blob-${id}.enc`,
+    lastQuotaSnapshot: null,
+    status: 'ok',
+    addedAt: '2026-01-01T00:00:00.000Z',
+    lastRefreshedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides
+  }
+}
+
+describe('reset-notify', () => {
+  const now = 1_700_000_000
+
+  it('includes 5h, weekly, and reset credits independently', () => {
+    const accounts = [
+      makeAccount('plus-1', 'c109154330@nkust.edu.tw', {
+        lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
+          primary: { usedPercent: 0, resetsAt: now + 5 * 3600 - 120, windowDurationMins: 300 },
+          secondary: { usedPercent: 31, resetsAt: now + 6 * 86400 + 12 * 3600, windowDurationMins: 10080 },
+          credits: null,
+          resetCredits: { availableCount: 2, nearestExpiresAt: now + 10 * 3600 },
+          planType: 'plus',
+          refreshedAt: ''
+        }
+      })
+    ]
+
+    const within72h = buildResetSoonItems(accounts, null, 'zh-TW', now, { maxHours: 72 })
+    expect(within72h.map((item) => item.kind)).toEqual(['5h', 'reset_credit'])
+    expect(within72h[0].remainingPercent).toBe(100)
+    expect(within72h[1].creditCount).toBe(2)
+
+    const only5h = buildResetSoonItems(accounts, null, 'zh-TW', now, { maxHours: 72, kindFilter: '5h' })
+    expect(only5h).toHaveLength(1)
+    expect(only5h[0].sourceLabel).toBe('5小時')
+
+    const onlyCredits = buildResetSoonItems(accounts, null, 'zh-TW', now, {
+      maxHours: 72,
+      kindFilter: 'reset_credit'
+    })
+    expect(onlyCredits).toHaveLength(1)
+    expect(onlyCredits[0].creditCount).toBe(2)
+
+    const all = buildResetSoonItems(accounts, null, 'zh-TW', now, { maxHours: null })
+    expect(all.map((item) => item.kind)).toEqual(['5h', 'reset_credit', '7d'])
+  })
+
+  it('sorts usable items before depleted items and then by earliest reset', () => {
+    const accounts = [
+      makeAccount('depleted', 'empty@test.com', {
+        lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
+          primary: { usedPercent: 100, resetsAt: now + 600, windowDurationMins: 300 },
+          secondary: null,
+          credits: null,
+          planType: 'plus',
+          refreshedAt: ''
+        }
+      }),
+      makeAccount('soon', 'soon@test.com', {
+        lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
+          primary: { usedPercent: 20, resetsAt: now + 1200, windowDurationMins: 300 },
+          secondary: null,
+          credits: null,
+          planType: 'business',
+          refreshedAt: ''
+        }
+      })
+    ]
+
+    const items = buildResetSoonItems(accounts, null, 'zh-TW', now, { maxHours: 24 })
+    expect(items.map((item) => item.account.id)).toEqual(['soon', 'depleted'])
+    expect(items[0].remainingPercent).toBe(80)
+    expect(items[1].hasUsableQuota).toBe(false)
+  })
+
+  it('notifies separately for 5h, weekly, and reset credits without duplicate alerts', () => {
+    const accounts = [
+      makeAccount('ok-1', 'one@test.com', {
+        lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
+          primary: { usedPercent: 20, resetsAt: now + 900, windowDurationMins: 300 },
+          secondary: { usedPercent: 30, resetsAt: now + 1800, windowDurationMins: 10080 },
+          credits: null,
+          resetCredits: { availableCount: 1, nearestExpiresAt: now + 2400 },
+          planType: 'plus',
+          refreshedAt: ''
+        }
+      }),
+      makeAccount('bad-1', 'bad@test.com', {
+        status: 'unauthorized',
+        lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
+          primary: { usedPercent: 20, resetsAt: now + 300, windowDurationMins: 300 },
+          secondary: null,
+          credits: null,
+          planType: 'plus',
+          refreshedAt: ''
+        }
+      })
+    ]
+    const settings = { enabled: true, thresholdsMins: [60, 360, 1440] }
+    const sent = new Set<string>()
+
+    const first = collectDueResetNotices(accounts, settings, sent, now, 'zh-TW')
+    expect(first.map((event) => event.kind)).toEqual(['5h', '7d', 'reset_credit'])
+    expect(formatResetNoticeMessage(first[0], now, 'zh-TW').body).toContain('剩80%')
+    expect(formatResetNoticeMessage(first[1], now, 'zh-TW').body).toContain('剩70%')
+    expect(formatResetNoticeMessage(first[2], now, 'zh-TW').body).toContain('1張')
+
+    for (const event of first) sent.add(event.key)
+    expect(collectDueResetNotices(accounts, settings, sent, now, 'zh-TW')).toEqual([])
+    expect(
+      collectDueResetNotices(accounts, { enabled: false, thresholdsMins: [60] }, new Set(), now, 'zh-TW')
+    ).toEqual([])
+  })
+
+  it('formats precise countdowns and normalizes invalid settings', () => {
+    expect(formatCountdownPrecise(now + 125, now, 'zh-TW')).toBe('02:05')
+    expect(formatCountdownPrecise(now + 3725, now, 'zh-TW')).toBe('01:02:05')
+    expect(formatCountdownPrecise(now + 90060, now, 'zh-TW')).toBe('1天 01:01')
+    expect(normalizeResetNotifySettings({ enabled: false, thresholdsMins: [360, -1, 60, 60, 99999] })).toEqual({
+      enabled: false,
+      thresholdsMins: [60, 360]
+    })
+  })
+})

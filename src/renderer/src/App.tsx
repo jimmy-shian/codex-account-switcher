@@ -1,12 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { LiveSessionInfo, LoginMode, QuotaViewMode, SavedAccount } from '@shared/types'
+import type {
+  AppPage,
+  LiveSessionInfo,
+  LoginMode,
+  QuotaViewMode,
+  ResetNotificationSettings,
+  SavedAccount
+} from '@shared/types'
 import { isQuotaViewMode } from '@shared/types'
 import { getNearestResetTs, getQuotaDisplayWindows } from '@shared/quota-summary'
+import {
+  buildResetSoonItems,
+  DEFAULT_RESET_NOTIFY_SETTINGS,
+  normalizeResetNotifySettings
+} from '@shared/reset-notify'
 import { isUiLocale, type UiLocale } from '@shared/i18n'
 import { AccountTable, buildAccountRows } from './components/AccountTable'
 import { LiveBanner, LoginWaitHint } from './components/LiveBanner'
 import { DeleteConfirmModal, LoginModeModal, RefreshIndicator, ToastStack, WarmupConfirmModal } from './components/Modals'
 import { PathSettings } from './components/PathSettings'
+import { ResetSoonPage } from './components/ResetSoonPage'
 import { SettingsPanel } from './components/SettingsPanel'
 import './components/settings-panel.css'
 import { Toolbar } from './components/Toolbar'
@@ -23,6 +36,7 @@ const WARMUP_CONFIRM_SECONDS = 3
 export default function App() {
   const [accounts, setAccounts] = useState<SavedAccount[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
+  const [activePage, setActivePage] = useState<AppPage>('accounts')
   const [liveInfo, setLiveInfo] = useState<LiveSessionInfo | null>(null)
   const [quotaFilter, setQuotaFilter] = useState<QuotaFilterValue>('all')
   const [sortConfig, setSortConfig] = useState<SortConfig | null>(null)
@@ -35,6 +49,7 @@ export default function App() {
   const [locale, setLocale] = useState<UiLocale>('zh-CN')
   const [proxyUrl, setProxyUrl] = useState('')
   const [proxySaving, setProxySaving] = useState(false)
+  const [resetNotify, setResetNotify] = useState<ResetNotificationSettings>(DEFAULT_RESET_NOTIFY_SETTINGS)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [quotaViewMode, setQuotaViewMode] = useState<QuotaViewMode>('both')
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
@@ -101,6 +116,18 @@ export default function App() {
         /* 讀不到時維持 both */
       }
       try {
+        const savedNotify = await window.codexSwitcher.getResetNotifySettings()
+        setResetNotify(normalizeResetNotifySettings(savedNotify))
+      } catch {
+        return
+      }
+      try {
+        const pendingPage = await window.codexSwitcher.consumePendingNavigate()
+        if (pendingPage === 'accounts' || pendingPage === 'resets') setActivePage(pendingPage)
+      } catch {
+        return
+      }
+      try {
         const inProgress = await window.codexSwitcher.isLoginInProgress()
         if (inProgress) setLoginInProgress(true)
       } catch {
@@ -109,13 +136,27 @@ export default function App() {
     })()
   }, [])
 
-  // 倒數 tick：每 60s 更新相對時間
   useEffect(() => {
+    const stopNavigate = window.codexSwitcher.onNavigate((page) => {
+      if (page === 'accounts' || page === 'resets') setActivePage(page)
+    })
+    const stopNotice = window.codexSwitcher.onResetNotice((text) => {
+      showToast(text)
+    })
+    return () => {
+      stopNavigate()
+      stopNotice()
+    }
+  }, [showToast])
+
+  useEffect(() => {
+    const intervalMs = activePage === 'resets' ? 1000 : 60_000
+    setNowSec(Math.floor(Date.now() / 1000))
     const timer = window.setInterval(() => {
       setNowSec(Math.floor(Date.now() / 1000))
-    }, 60_000)
+    }, intervalMs)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [activePage])
 
   const applyListState = useCallback((r: ListResult) => {
     setAccounts(r.accounts)
@@ -176,6 +217,13 @@ export default function App() {
   }, [accounts, locale, quotaFilter, sortConfig, nowSec])
 
   const filterCounts = useMemo(() => countByQuotaFilter(accounts, locale), [accounts, locale])
+  const resetSoonCount = useMemo(
+    () =>
+      new Set(
+        buildResetSoonItems(accounts, activeId, locale, nowSec, { maxHours: 24 }).map((item) => item.account.id)
+      ).size,
+    [accounts, activeId, locale, nowSec]
+  )
   const rows = useMemo(
     () => buildAccountRows(filtered, activeId, quota.ui, t, locale, nowSec),
     [activeId, filtered, quota.ui, t, locale, nowSec]
@@ -212,6 +260,20 @@ export default function App() {
       showError(e)
     } finally {
       setProxySaving(false)
+    }
+  }
+
+  const onChangeResetNotify = async (patch: Partial<ResetNotificationSettings>) => {
+    const optimistic = normalizeResetNotifySettings({
+      enabled: patch.enabled ?? resetNotify.enabled,
+      thresholdsMins: patch.thresholdsMins ?? resetNotify.thresholdsMins
+    })
+    setResetNotify(optimistic)
+    try {
+      const saved = await window.codexSwitcher.setResetNotifySettings(patch)
+      setResetNotify(normalizeResetNotifySettings(saved))
+    } catch (e) {
+      showError(e)
     }
   }
 
@@ -252,6 +314,21 @@ export default function App() {
     if (loginPendingRef.current) return
     setLoginModalTarget({ accountId, email })
   }, [])
+
+  const onRefreshAll = useCallback(async () => {
+    const operationId = quota.enter({ mode: 'all' })
+    if (operationId == null) return
+    try {
+      const r = await window.codexSwitcher.refreshAll()
+      if (!quota.isActive(operationId)) return
+      applyListState(r)
+      showToast(t('已刷新全部额度'))
+    } catch (e) {
+      if (quota.isActive(operationId)) showError(e)
+    } finally {
+      quota.exit(operationId)
+    }
+  }, [applyListState, quota, showError, showToast, t])
 
   /** 匯入目前 Live auth.json，再刷新全部額度 */
   const onImportLive = async () => {
@@ -474,10 +551,13 @@ export default function App() {
   return (
     <div className="app">
       <Toolbar
+        activePage={activePage}
+        resetSoonCount={resetSoonCount}
         quotaFilter={quotaFilter}
         filterCounts={filterCounts}
         busy={quota.ui.mode !== 'idle'}
         t={t}
+        onChangePage={setActivePage}
         onChangeFilter={setQuotaFilter}
         onOpenSettings={() => setSettingsOpen(true)}
         onAdd={() => openLoginModal()}
@@ -512,7 +592,20 @@ export default function App() {
       {liveInfo ? <LiveBanner liveInfo={liveInfo} locale={locale} refreshUi={quota.ui} t={t} /> : null}
 
       <div className="table-wrap">
-        {filtered.length === 0 ? (
+        {activePage === 'resets' ? (
+          <ResetSoonPage
+            accounts={accounts}
+            activeId={activeId}
+            locale={locale}
+            nowSec={nowSec}
+            busy={quota.ui.mode !== 'idle'}
+            t={t}
+            onSwitch={onSwitchCb}
+            onOpenCodexWindow={onOpenCodexWindowCb}
+            onRefreshAll={() => void onRefreshAll()}
+            onCopyEmail={onCopyEmail}
+          />
+        ) : filtered.length === 0 ? (
           <div className="empty">
             {accounts.length === 0 ? t('暂无账号，点击「添加账号」通过浏览器登录。') : t('当前筛选下无账号')}
           </div>
@@ -589,6 +682,7 @@ export default function App() {
         locale={locale}
         proxyUrl={proxyUrl}
         proxySaving={proxySaving}
+        resetNotify={resetNotify}
         hasAccounts={accounts.length > 0}
         t={t}
         onClose={() => setSettingsOpen(false)}
@@ -596,6 +690,7 @@ export default function App() {
         onChangeLocale={(next) => void onChangeLocale(next)}
         onChangeProxy={setProxyUrl}
         onSaveProxy={() => void onSaveProxy()}
+        onChangeResetNotify={(patch) => void onChangeResetNotify(patch)}
         onImportAuthJson={() => void onImportAuthJson()}
         onExportAuthJson={() => void onExportAuthJson()}
       />

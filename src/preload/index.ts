@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { CodexTerminal, LoginMode, QuotaViewMode } from '@shared/types'
+import type { AppPage, CodexTerminal, LoginMode, QuotaViewMode, ResetNotificationSettings } from '@shared/types'
 import type { ThemeMode } from '@shared/theme'
 
 contextBridge.exposeInMainWorld('codexSwitcher', {
@@ -9,6 +9,17 @@ contextBridge.exposeInMainWorld('codexSwitcher', {
     ipcRenderer.on('accounts:updated', onUpdate)
     return () => ipcRenderer.removeListener('accounts:updated', onUpdate)
   },
+  onNavigate: (listener: (page: AppPage) => void) => {
+    const onNav = (_event: unknown, page: AppPage) => listener(page)
+    ipcRenderer.on('app:navigate', onNav)
+    return () => ipcRenderer.removeListener('app:navigate', onNav)
+  },
+  onResetNotice: (listener: (text: string) => void) => {
+    const onNotice = (_event: unknown, text: string) => listener(text)
+    ipcRenderer.on('reset:notice', onNotice)
+    return () => ipcRenderer.removeListener('reset:notice', onNotice)
+  },
+  consumePendingNavigate: () => ipcRenderer.invoke('app:consumePendingNavigate'),
   addViaLogin: (mode?: LoginMode, accountId?: string) => ipcRenderer.invoke('accounts:addViaLogin', mode, accountId),
   addViaLoginCancel: () => ipcRenderer.invoke('accounts:addViaLoginCancel'),
   isLoginInProgress: () => ipcRenderer.invoke('accounts:isLoginInProgress'),
@@ -32,6 +43,9 @@ contextBridge.exposeInMainWorld('codexSwitcher', {
   setTheme: (theme: ThemeMode) => ipcRenderer.invoke('settings:setTheme', theme),
   getQuotaViewMode: () => ipcRenderer.invoke('settings:getQuotaViewMode'),
   setQuotaViewMode: (mode: QuotaViewMode) => ipcRenderer.invoke('settings:setQuotaViewMode', mode),
+  getResetNotifySettings: () => ipcRenderer.invoke('settings:getResetNotify'),
+  setResetNotifySettings: (patch: Partial<ResetNotificationSettings>) =>
+    ipcRenderer.invoke('settings:setResetNotify', patch),
   getProxyUrl: () => ipcRenderer.invoke('settings:getProxyUrl'),
   setProxyUrl: (proxyUrl: string) => ipcRenderer.invoke('settings:setProxyUrl', proxyUrl),
   getPaths: () => ipcRenderer.invoke('paths:get'),

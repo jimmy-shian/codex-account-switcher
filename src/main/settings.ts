@@ -4,7 +4,11 @@ import path from 'path'
 import { app } from 'electron'
 import { isUiLocale, localize, type UiLocale } from '@shared/i18n'
 import { isThemeMode, type ThemeMode } from '@shared/theme'
-import { isQuotaViewMode, type CodexTerminal, type QuotaViewMode } from '@shared/types'
+import { isQuotaViewMode, type CodexTerminal, type QuotaViewMode, type ResetNotificationSettings } from '@shared/types'
+import {
+  DEFAULT_RESET_NOTIFY_SETTINGS,
+  normalizeResetNotifySettings
+} from '@shared/reset-notify'
 
 export type { CodexTerminal }
 
@@ -23,6 +27,8 @@ interface SettingsFile {
   codexTerminal?: CodexTerminal
   /** 重啟 codex 前等待的毫秒數，讓舊程序優雅退出 */
   codexStopGraceMs?: number
+  resetNotifyEnabled?: boolean
+  resetNotifyThresholdsMins?: number[]
 }
 
 const DEFAULT_LOCALE: UiLocale = 'zh-CN'
@@ -62,6 +68,17 @@ function writeSettings(patch: Partial<SettingsFile>): void {
     codexWorkDir: typeof current.codexWorkDir === 'string' ? current.codexWorkDir : '',
     codexTerminal: isCodexTerminal(current.codexTerminal) ? current.codexTerminal : 'auto',
     codexStopGraceMs: typeof current.codexStopGraceMs === 'number' ? current.codexStopGraceMs : 1500,
+    resetNotifyEnabled:
+      typeof current.resetNotifyEnabled === 'boolean'
+        ? current.resetNotifyEnabled
+        : DEFAULT_RESET_NOTIFY_SETTINGS.enabled,
+    resetNotifyThresholdsMins:
+      current.resetNotifyThresholdsMins === undefined
+        ? [...DEFAULT_RESET_NOTIFY_SETTINGS.thresholdsMins]
+        : normalizeResetNotifySettings({
+            enabled: true,
+            thresholdsMins: current.resetNotifyThresholdsMins
+          }).thresholdsMins,
     ...patch
   }
   try {
@@ -187,6 +204,27 @@ export function getLaunchSettings(): LaunchSettings {
     codexTerminal: getCodexTerminal(),
     codexStopGraceMs: getCodexStopGraceMs()
   }
+}
+
+export function getResetNotifySettings(): ResetNotificationSettings {
+  const parsed = readSettings()
+  return normalizeResetNotifySettings({
+    enabled: parsed.resetNotifyEnabled,
+    thresholdsMins: parsed.resetNotifyThresholdsMins
+  })
+}
+
+export function setResetNotifySettings(patch: Partial<ResetNotificationSettings>): ResetNotificationSettings {
+  const current = getResetNotifySettings()
+  const next = normalizeResetNotifySettings({
+    enabled: patch.enabled ?? current.enabled,
+    thresholdsMins: patch.thresholdsMins ?? current.thresholdsMins
+  })
+  writeSettings({
+    resetNotifyEnabled: next.enabled,
+    resetNotifyThresholdsMins: next.thresholdsMins
+  })
+  return next
 }
 
 /** main process 直接顯示的文案（視窗標題、系統對話框）走這裡 */
