@@ -1,5 +1,41 @@
+import type { LoginMode } from '@shared/types'
 import type { ToastItem } from '../hooks/useAppState'
 import type { DeleteTarget, TFn, WarmupConfirmTarget } from '../types'
+
+export function LoginModeModal({
+  email,
+  t,
+  onSelect,
+  onCancel
+}: {
+  email?: string
+  t: TFn
+  onSelect: (mode: LoginMode) => void
+  onCancel: () => void
+}) {
+  return (
+    <div className="modal-back" role="presentation" onClick={onCancel}>
+      <div className="modal modal-login-mode" role="dialog" aria-modal="true" aria-label={t('选择登录方式')} onClick={(e) => e.stopPropagation()}>
+        <h3>{t('选择登录方式')}</h3>
+        {email ? <p className="modal-target">{email}</p> : null}
+        <div className="modal-actions modal-actions-column">
+          <button type="button" className="btn btn-primary" onClick={() => onSelect('external')}>
+            {t('外部浏览器')}
+          </button>
+          <button type="button" className="btn btn-toolbar" onClick={() => onSelect('embedded')}>
+            {t('内嵌窗口')}
+          </button>
+          <button type="button" className="btn btn-toolbar" onClick={() => onSelect('device')}>
+            {t('设备码')}
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={onCancel}>
+            {t('取消')}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
 
 export function WarmupConfirmModal({
   target,

@@ -1,4 +1,5 @@
 import crypto from 'crypto'
+import { extractWorkspaceIdOnlyFromAuthContent } from './auth-identity'
 
 function sortKeysDeep(v: unknown): unknown {
   if (v === null || typeof v !== 'object') return v
@@ -69,6 +70,15 @@ export function stableFingerprintFromAuthContent(content: string): string | null
       const stableIdentity = {
         auth_mode: authObj.auth_mode ?? null,
         account_id: accountId.trim()
+      }
+      const norm = JSON.stringify(sortKeysDeep(stableIdentity))
+      return crypto.createHash('sha256').update(norm, 'utf8').digest('hex')
+    }
+    const resolvedWorkspaceId = extractWorkspaceIdOnlyFromAuthContent(content)
+    if (resolvedWorkspaceId) {
+      const stableIdentity = {
+        auth_mode: authObj?.auth_mode ?? null,
+        account_id: resolvedWorkspaceId
       }
       const norm = JSON.stringify(sortKeysDeep(stableIdentity))
       return crypto.createHash('sha256').update(norm, 'utf8').digest('hex')

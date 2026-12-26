@@ -606,12 +606,27 @@ export class CodexRpcClient {
       /* */
     }
     this.rl = null
-    try {
-      this.proc?.kill()
-    } catch {
-      /* */
-    }
+    const proc = this.proc
     this.proc = null
+    if (proc) {
+      try {
+        if (process.platform === 'win32' && typeof proc.pid === 'number' && proc.pid > 0) {
+          const killer = spawn('taskkill.exe', ['/F', '/T', '/PID', String(proc.pid)], {
+            windowsHide: true,
+            stdio: 'ignore'
+          })
+          killer.on('error', () => {})
+          killer.unref()
+        }
+      } catch {
+        void 0
+      }
+      try {
+        proc.kill()
+      } catch {
+        void 0
+      }
+    }
     this.rejectAllPending(new Error('codex app-server 已关闭'))
     this.notifyHandlers.clear()
     this.earlyLoginCompletion = null

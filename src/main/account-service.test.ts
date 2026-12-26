@@ -212,4 +212,205 @@ describe('saved credentials and quota refresh', () => {
     expect(stored).toEqual(updated)
     expect(stored.status).toBe('ok')
   })
+
+  it('sends tokens.account_id instead of API org id and allows personal plus business accounts with the same email', async () => {
+    const makeJwt = (payload: Record<string, unknown>) =>
+      `h.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.s`
+    const personalAuth = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: {
+        id_token: makeJwt({
+          email: 'user@company.test',
+          'https://api.openai.com/auth': {
+            chatgpt_plan_type: 'plus',
+            chatgpt_account_id: 'ws-personal',
+            organizations: [{ id: 'org-default', is_default: true }]
+          }
+        }),
+        access_token: 'personal-access',
+        refresh_token: 'personal-refresh',
+        account_id: 'ws-personal'
+      }
+    })
+    const businessAuth = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: {
+        id_token: makeJwt({
+          email: 'user@company.test',
+          'https://api.openai.com/auth': {
+            chatgpt_plan_type: 'self_serve_business',
+            chatgpt_account_id: 'ws-business',
+            organizations: [{ id: 'org-default', is_default: true }]
+          }
+        }),
+        access_token: 'biz-access',
+        refresh_token: 'biz-refresh',
+        account_id: 'ws-business'
+      }
+    })
+
+    const service = new AccountService()
+    mocks.authFromLogin = personalAuth
+    const personal = await service.addViaLogin('embedded')
+    mocks.authFromLogin = businessAuth
+    const business = await service.addViaLogin('embedded')
+
+    expect(personal.id).not.toBe(business.id)
+    expect(personal.workspaceId).toBe('ws-personal')
+    expect(business.workspaceId).toBe('ws-business')
+    expect(service.listAccounts().accounts).toHaveLength(2)
+
+    respond(200, {
+      plan_type: 'self_serve_business',
+      rate_limit: { primary_window: { used_percent: 25, limit_window_seconds: 18000 } }
+    })
+    respond(200, { credits: [] })
+    await service.refreshOne(business.id)
+
+    expect(mocks.request.mock.calls[0][0].headers['ChatGPT-Account-ID']).toBe('ws-business')
+
+    const switched = await service.switchAccount(business.id)
+    expect(switched.success).toBe(true)
+    expect(switched.activeAccountId).toBe(business.id)
+    expect(JSON.parse(fs.readFileSync(path.join(mocks.directory, 'auth.json'), 'utf8')).tokens.account_id).toBe('ws-business')
+  })
+
+  it('does not leak top-level live auth fields into another account on switch', async () => {
+    const previous = storeAccount(auth('biz@company.test', 'biz-access'), 'ok')
+    fs.writeFileSync(
+      path.join(mocks.directory, 'auth.json'),
+      JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-old', extra_live_only: 'leak', tokens: { account_id: 'other' } })
+    )
+    const service = new AccountService()
+    const switched = await service.switchAccount(previous.id)
+    expect(switched.success).toBe(true)
+    const written = JSON.parse(fs.readFileSync(path.join(mocks.directory, 'auth.json'), 'utf8'))
+    expect(written.auth_mode).toBe('chatgpt')
+    expect(written.OPENAI_API_KEY).toBeNull()
+    expect(written.extra_live_only).toBeUndefined()
+  })
+
+  it('discovers business workspace automatically during refresh and ignores deleted sibling workspace', async () => {
+    const makeJwt = (payload: Record<string, unknown>) =>
+      `h.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.s`
+    const personalAuth = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: {
+        id_token: makeJwt({
+          email: 'owner@nkust.edu.tw',
+          'https://api.openai.com/auth': { chatgpt_plan_type: 'free', chatgpt_account_id: 'ws-personal' }
+        }),
+        access_token: 'shared-access',
+        refresh_token: 'shared-refresh',
+        account_id: 'ws-personal'
+      }
+    })
+    const service = new AccountService()
+    mocks.authFromLogin = personalAuth
+    const personal = await service.addViaLogin('embedded')
+
+    respond(200, {
+      email: 'owner@nkust.edu.tw',
+      plan_type: 'free',
+      rate_limit: { secondary_window: { used_percent: 0, limit_window_seconds: 2592000 } }
+    })
+    respond(200, { credits: [] })
+    respond(200, {
+      account_ordering: ['ws-personal', 'ws-biz'],
+      accounts: {
+        'ws-personal': { account: { account_id: 'ws-personal', plan_type: 'free', structure: 'personal', name: 'Personal' } },
+        'ws-biz': { account: { account_id: 'ws-biz', plan_type: 'business', structure: 'workspace', name: 'Lab Biz' } }
+      }
+    })
+    respond(200, {
+      email: 'owner@nkust.edu.tw',
+      plan_type: 'business',
+      rate_limit: {
+        primary_window: { used_percent: 15, limit_window_seconds: 18000 },
+        secondary_window: { used_percent: 30, limit_window_seconds: 604800 }
+      }
+    })
+    respond(200, { credits: [] })
+
+    await service.refreshOne(personal.id)
+    const accounts = service.listAccounts().accounts
+    expect(accounts).toHaveLength(2)
+    const biz = accounts.find((item) => item.workspaceId === 'ws-biz')
+    expect(biz).toMatchObject({
+      email: 'owner@nkust.edu.tw',
+      planType: 'business',
+      workspaceName: 'Lab Biz',
+      status: 'ok'
+    })
+    expect(mocks.request.mock.calls[3][0].headers['ChatGPT-Account-ID']).toBe('ws-biz')
+
+    service.deleteAccount(biz!.id)
+    respond(200, {
+      email: 'owner@nkust.edu.tw',
+      plan_type: 'free',
+      rate_limit: { secondary_window: { used_percent: 0, limit_window_seconds: 2592000 } }
+    })
+    respond(200, { credits: [] })
+    respond(200, {
+      account_ordering: ['ws-personal', 'ws-biz'],
+      accounts: {
+        'ws-personal': { account: { account_id: 'ws-personal', plan_type: 'free' } },
+        'ws-biz': { account: { account_id: 'ws-biz', plan_type: 'business' } }
+      }
+    })
+    await service.refreshOne(personal.id)
+    expect(service.listAccounts().accounts).toHaveLength(1)
+  })
+
+  it('keeps existing personal row and adds business row when relogging same email into another workspace', async () => {
+    const makeJwt = (payload: Record<string, unknown>) =>
+      `h.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.s`
+    const personalAuth = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: {
+        id_token: makeJwt({ email: 'member@nkust.edu.tw', 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } }),
+        access_token: 'p-access',
+        refresh_token: 'p-refresh',
+        account_id: 'ws-personal'
+      }
+    })
+    const businessAuth = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: {
+        id_token: makeJwt({ email: 'member@nkust.edu.tw', 'https://api.openai.com/auth': { chatgpt_plan_type: 'business' } }),
+        access_token: 'b-access',
+        refresh_token: 'b-refresh',
+        account_id: 'ws-business'
+      }
+    })
+    const service = new AccountService()
+    mocks.authFromLogin = personalAuth
+    const personal = await service.addViaLogin('embedded')
+    mocks.authFromLogin = businessAuth
+    const business = await service.addViaLogin('embedded', personal.id)
+
+    expect(business.id).not.toBe(personal.id)
+    expect(business.workspaceId).toBe('ws-business')
+    expect(service.listAccounts().accounts).toHaveLength(2)
+  })
+
+  it('releases loginSession immediately on cancel so a new login can start right away', async () => {
+    let finishFirst!: () => void
+    mocks.start.mockReturnValueOnce(new Promise<void>((resolve) => { finishFirst = resolve }))
+    mocks.authFromLogin = auth('retry@example.test', 'retry-access')
+    const service = new AccountService()
+
+    const first = service.addViaLogin('embedded')
+    expect(service.isLoginInProgress()).toBe(true)
+    service.cancelAddViaLogin()
+    expect(service.isLoginInProgress()).toBe(false)
+
+    const second = service.addViaLogin('embedded')
+    expect(service.isLoginInProgress()).toBe(true)
+    finishFirst()
+
+    await expect(first).rejects.toThrow('已取消登录')
+    await expect(second).resolves.toMatchObject({ email: 'retry@example.test', status: 'ok' })
+    expect(service.isLoginInProgress()).toBe(false)
+  })
 })

@@ -30,4 +30,24 @@ describe('fingerprint', () => {
     expect(fingerprintFromAuthContent(a)).not.toBe(fingerprintFromAuthContent(b))
     expect(stableFingerprintFromAuthContent(a)).toBe(stableFingerprintFromAuthContent(b))
   })
+
+  it('缺少 tokens.account_id 時以 JWT workspace 區分同信箱商務與個人帳號', () => {
+    const jwt = (payload: Record<string, unknown>) =>
+      `h.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.s`
+    const personal = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: {
+        id_token: jwt({ email: 'user@company.test', 'https://api.openai.com/auth': { chatgpt_account_id: 'ws-personal' } }),
+        access_token: 'a1'
+      }
+    })
+    const business = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: {
+        id_token: jwt({ email: 'user@company.test', 'https://api.openai.com/auth': { chatgpt_account_id: 'ws-business' } }),
+        access_token: 'a2'
+      }
+    })
+    expect(stableFingerprintFromAuthContent(personal)).not.toBe(stableFingerprintFromAuthContent(business))
+  })
 })

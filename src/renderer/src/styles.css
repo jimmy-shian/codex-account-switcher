@@ -353,10 +353,14 @@ table,
 th,
 td {
   text-align: left;
-  padding: 4px 6px;
+  padding: 8px 8px;
   border-bottom: 1px solid var(--border);
   font-size: 12px;
   vertical-align: middle;
+}
+
+.account-table tbody tr {
+  height: 56px;
 }
 
 th {
@@ -456,19 +460,20 @@ td:nth-child(3) {
 
 th:nth-child(4),
 td:nth-child(4) {
-  width: 118px;
+  width: 108px;
   white-space: nowrap;
 }
 
 th:nth-child(5),
 td:nth-child(5) {
-  width: 78px;
+  width: 98px;
   white-space: nowrap;
+  overflow: hidden;
 }
 
 th:nth-child(6),
 td:nth-child(6) {
-  width: 216px;
+  width: 224px;
   white-space: nowrap;
 }
 
@@ -760,7 +765,33 @@ td:nth-child(6) {
 }
 
 .account-copy {
+  flex: 0 1 auto;
   cursor: pointer;
+}
+
+.account-relogin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.account-relogin-btn:hover:not(:disabled) {
+  background: var(--btn-ghost-hover);
+  color: var(--text);
+}
+
+.account-relogin-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .btn-sync {
@@ -791,6 +822,9 @@ td:nth-child(6) {
   margin-top: 3px;
   font-size: 10px;
   color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .reset-credits-badge {
@@ -832,6 +866,29 @@ td:nth-child(6) {
 [data-theme='dark'] .plan-badge-plus {
   color: #f2c94c;
   background: #3d2c0a;
+}
+
+.plan-badge-business {
+  color: #0f766e;
+  background: #ccfbf1;
+}
+[data-theme='dark'] .plan-badge-business {
+  color: #5eead4;
+  background: #133633;
+}
+
+.plan-badge-pro {
+  color: #4338ca;
+  background: #e0e7ff;
+}
+[data-theme='dark'] .plan-badge-pro {
+  color: #a5b4fc;
+  background: #24264a;
+}
+
+.modal-login-mode {
+  min-width: 300px;
+  max-width: 380px;
 }
 
 .quota-block {
@@ -1267,6 +1324,7 @@ td:nth-child(6) {
 
   .account-table tbody tr {
     display: grid;
+    height: auto;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     grid-template-areas:
       'account account'
@@ -1412,13 +1470,14 @@ td:nth-child(6) {
 /* 窄窗工具列：文字改 SVG 圖示顯示，標題讓位給篩選器 */
 @media (max-width: 700px) {
   .toolbar {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 6px;
     padding: 8px;
   }
 
   .toolbar-left {
-    flex: 1 1 auto;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
     min-width: 0;
     gap: 6px;
     width: auto;

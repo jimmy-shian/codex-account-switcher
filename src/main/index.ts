@@ -298,6 +298,10 @@ function registerIpc(): void {
     service.cancelAddViaLogin()
   })
 
+  ipcMain.handle('accounts:isLoginInProgress', () => {
+    return service.isLoginInProgress()
+  })
+
   ipcMain.handle('accounts:clearLoginSession', async () => {
     await service.clearLoginSession()
   })

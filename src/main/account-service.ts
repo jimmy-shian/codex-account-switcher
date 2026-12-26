@@ -14,6 +14,7 @@ import type {
   ImportAuthJsonSummary,
   LiveSessionInfo,
   LiveSessionStatus,
+  LoginMode,
   QuotaCredits,
   QuotaSnapshot,
   QuotaWindow,
@@ -22,6 +23,16 @@ import type {
   SwitchResult
 } from '@shared/types'
 import { getQuotaDisplayWindows } from '@shared/quota-summary'
+import {
+  decodeJwtPayload,
+  extractAccessTokenFromAuthContent,
+  extractAccountClaimsFromAuthContent,
+  extractStringTokenFromAuthContent,
+  extractWorkspaceHeaderFromAuthContent,
+  extractWorkspaceIdOnlyFromAuthContent,
+  extractWorkspacesFromAccountsCheck,
+  replaceAccountIdInAuthContent
+} from './auth-identity'
 import { atomicWriteAuthJson, atomicWriteFile, backupLiveAuthIfExists } from './auth-atomic'
 import { readEncryptedBlob, writeEncryptedBlob } from './crypto-blob'
 import { CodexRpcClient } from './codex-rpc'
@@ -33,7 +44,7 @@ import { getProxyUrl, mainText } from './settings'
 const LOGIN_TIMEOUT_MS = 15 * 60 * 1000
 /** 內嵌登入窗的 session 分區；Google 帳號殘留就卡在這裡 */
 export const LOGIN_PARTITION = 'persist:codex-login'
-export type LoginMode = 'embedded' | 'external' | 'device'
+export type { LoginMode }
 const AUTH_JSON_EXPORT_TYPE = 'codex-account-switcher-export'
 const AUTH_JSON_EXPORT_VERSION = 1
 const IMPORTED_JSON_EMAIL_PLACEHOLDER = '（JSON 导入，刷新后显示邮箱）'
@@ -42,6 +53,7 @@ const REFRESH_CONCURRENCY = 8
 const BATCH_WARMUP_MIN_REMAINING_PERCENT = 95
 const USAGE_ENDPOINT_URL = 'https://chatgpt.com/backend-api/wham/usage'
 const RESET_CREDITS_ENDPOINT_URL = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits'
+const ACCOUNTS_CHECK_ENDPOINT_URL = 'https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27'
 const USAGE_FETCH_TIMEOUT_MS = 15000
 const DEFAULT_AUTH_ISSUER = 'https://auth.openai.com'
 const DEFAULT_AUTH_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
@@ -79,7 +91,15 @@ type ImportAuthEntry = {
 type RefreshAccountPatch = Partial<
   Pick<
     SavedAccount,
-    'email' | 'planType' | 'lastQuotaSnapshot' | 'lastRefreshedAt' | 'status' | 'fingerprint' | 'stableFingerprint'
+    | 'email'
+    | 'planType'
+    | 'workspaceId'
+    | 'workspaceName'
+    | 'lastQuotaSnapshot'
+    | 'lastRefreshedAt'
+    | 'status'
+    | 'fingerprint'
+    | 'stableFingerprint'
   >
 >
 
@@ -124,26 +144,10 @@ function normalizeAuthContentForRuntime(content: string): string {
   const target = tryParseJsonObject(content)
   if (!target) return content
 
-  const livePath = getLiveAuthPath()
-  const live = fs.existsSync(livePath) ? tryParseJsonObject(fs.readFileSync(livePath, 'utf8')) : null
-  const merged: Record<string, unknown> = {}
-
-  if (live) {
-    for (const key of Object.keys(live)) {
-      if (key === 'tokens' || key === 'meta') continue
-      merged[key] = live[key]
-    }
+  const merged: Record<string, unknown> = { ...target }
+  if (merged.auth_mode === undefined && asRecord(target.tokens)) {
+    merged.auth_mode = 'chatgpt'
   }
-
-  for (const key of Object.keys(target)) {
-    if (key === 'tokens' || key === 'meta') continue
-    merged[key] = target[key]
-  }
-
-  merged.tokens = target.tokens
-  if (target.meta != null) merged.meta = target.meta
-  else if (live?.meta != null) merged.meta = live.meta
-
   if (merged.OPENAI_API_KEY === undefined) merged.OPENAI_API_KEY = null
   if (typeof merged.last_refresh !== 'string' || merged.last_refresh.trim().length === 0) {
     merged.last_refresh = new Date().toISOString()
@@ -458,84 +462,8 @@ function isRateLimitsPayloadIncomplete(rateRaw: unknown): boolean {
   return primaryDuration == null && secondaryDuration == null
 }
 
-function findStringByKeysDeep(value: unknown, keys: Set<string>): string | null {
-  const stack: unknown[] = [value]
-  while (stack.length > 0) {
-    const cur = stack.pop()
-    if (!cur || typeof cur !== 'object') continue
-    if (Array.isArray(cur)) {
-      for (const item of cur) stack.push(item)
-      continue
-    }
-    const rec = cur as Record<string, unknown>
-    for (const key of Object.keys(rec)) {
-      const v = rec[key]
-      if (keys.has(key.toLowerCase()) && typeof v === 'string' && v.trim().length > 0) {
-        return v.trim()
-      }
-      if (v && typeof v === 'object') stack.push(v)
-    }
-  }
-  return null
-}
-
-function extractAccessTokenFromAuthContent(content: string): string | null {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(content)
-  } catch {
-    return null
-  }
-  const root = asRecord(parsed)
-  const direct = root?.tokens
-  const directObj = asRecord(direct)
-  const directToken = directObj?.access_token
-  if (typeof directToken === 'string' && directToken.trim().length > 0) {
-    return directToken.trim()
-  }
-  return findStringByKeysDeep(parsed, new Set(['access_token', 'accesstoken']))
-}
-
 function extractRefreshTokenFromAuthContent(content: string): string | null {
   return extractStringTokenFromAuthContent(content, ['refresh_token', 'refreshtoken'])
-}
-
-function readIdTokenClaims(content: string): Record<string, unknown> | null {
-  const token = extractStringTokenFromAuthContent(content, ['id_token', 'idtoken'])
-  return token ? decodeJwtPayload(token) : null
-}
-
-function extractStringTokenFromAuthContent(content: string, keys: string[]): string | null {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(content)
-  } catch {
-    return null
-  }
-  const keySet = new Set(keys.map((key) => key.toLowerCase()))
-  const root = asRecord(parsed)
-  const tokens = asRecord(root?.tokens)
-  if (tokens) {
-    for (const key of Object.keys(tokens)) {
-      const value = tokens[key]
-      if (keySet.has(key.toLowerCase()) && typeof value === 'string' && value.trim().length > 0) {
-        return value.trim()
-      }
-    }
-  }
-  return findStringByKeysDeep(parsed, keySet)
-}
-
-function decodeJwtPayload(token: string): Record<string, unknown> | null {
-  const payload = token.split('.')[1]
-  if (!payload) return null
-  try {
-    const normalized = payload.replace(/-/g, '+').replace(/_/g, '/')
-    const padded = `${normalized}${'='.repeat((4 - (normalized.length % 4)) % 4)}`
-    return asRecord(JSON.parse(Buffer.from(padded, 'base64').toString('utf8')))
-  } catch {
-    return null
-  }
 }
 
 function extractTokenExp(token: string | null): number | null {
@@ -554,83 +482,6 @@ function extractClientIdClaim(token: string | null): string | null {
   if (!token) return null
   const clientId = decodeJwtPayload(token)?.client_id
   return typeof clientId === 'string' && clientId.trim().length > 0 ? clientId.trim() : null
-}
-
-function normalizeScopedIdentityValue(value: unknown, marker: string): string | null {
-  if (typeof value !== 'string') return null
-  const raw = value.trim()
-  if (!raw) return null
-
-  const scoped = raw.includes('::') ? raw.slice(raw.lastIndexOf('::') + 2) : raw
-  for (const segment of scoped.split('|')) {
-    const trimmed = segment.trim()
-    if (trimmed.startsWith(marker)) {
-      const found = trimmed.slice(marker.length).trim()
-      if (found) return found
-    }
-  }
-
-  if (raw.includes('::') || raw.includes('|') || raw.includes('=') || raw.startsWith('import-sub-')) {
-    return null
-  }
-  return raw
-}
-
-function normalizeChatgptAccountId(value: unknown): string | null {
-  return normalizeScopedIdentityValue(value, 'cgpt=')
-}
-
-function normalizeWorkspaceId(value: unknown): string | null {
-  return normalizeScopedIdentityValue(value, 'ws=')
-}
-
-function extractWorkspaceIdFromToken(token: string | null): string | null {
-  if (!token) return null
-  const claims = decodeJwtPayload(token)
-  if (!claims) return null
-
-  const directKeys = ['workspace_id', 'chatgpt_account_id', 'organization_id', 'org_id']
-  for (const key of directKeys) {
-    const found = normalizeWorkspaceId(claims[key])
-    if (found) return found
-  }
-
-  const auth = asRecord(claims['https://api.openai.com/auth'])
-  if (!auth) return null
-  const orgs = auth.organizations
-  if (Array.isArray(orgs)) {
-    const defaultOrg = orgs.find((item) => asRecord(item)?.is_default === true)
-    const defaultOrgId = normalizeWorkspaceId(asRecord(defaultOrg)?.id)
-    if (defaultOrgId) return defaultOrgId
-    const firstOrgId = normalizeWorkspaceId(asRecord(orgs[0])?.id)
-    if (firstOrgId) return firstOrgId
-  }
-  for (const key of directKeys) {
-    const found = normalizeWorkspaceId(auth[key])
-    if (found) return found
-  }
-  return null
-}
-
-function extractChatgptAccountIdFromToken(token: string | null): string | null {
-  if (!token) return null
-  const claims = decodeJwtPayload(token)
-  if (!claims) return null
-
-  const direct = normalizeChatgptAccountId(claims.chatgpt_account_id)
-  if (direct) return direct
-  const auth = asRecord(claims['https://api.openai.com/auth'])
-  return normalizeChatgptAccountId(auth?.chatgpt_account_id)
-}
-
-function extractWorkspaceHeaderFromAuthContent(content: string, accessToken: string | null): string | null {
-  const idToken = extractStringTokenFromAuthContent(content, ['id_token', 'idtoken'])
-  return (
-    extractWorkspaceIdFromToken(idToken) ??
-    extractWorkspaceIdFromToken(accessToken) ??
-    extractChatgptAccountIdFromToken(idToken) ??
-    extractChatgptAccountIdFromToken(accessToken)
-  )
 }
 
 function shouldUseDeviceCodeLogin(err: unknown): boolean {
@@ -1045,6 +896,15 @@ async function fetchUsageSnapshotByAccessToken(accessToken: string, workspaceId?
   }
 }
 
+async function fetchAccountsCheckByAccessToken(accessToken: string): Promise<unknown | null> {
+  const request = { headers: buildUsageRequestHeaders(accessToken, null) }
+  try {
+    return await requestJson(ACCOUNTS_CHECK_ENDPOINT_URL, request, USAGE_FETCH_TIMEOUT_MS)
+  } catch {
+    return null
+  }
+}
+
 /** ISO8601 / RFC3339 转 Unix 秒；解析失败返回 null */
 function parseIso8601ToUnixSeconds(value: unknown): number | null {
   if (typeof value !== 'string' || !value.trim()) return null
@@ -1171,11 +1031,17 @@ export class AccountService {
   private loginSession: { client: CodexRpcClient; cancelled: boolean } | null = null
   private loginWindow: BrowserWindow | null = null
   private readonly refreshes = new Map<string, Promise<SavedAccount>>()
+  private readonly discoveringWorkspaces = new Set<string>()
   private activeWarmups = 0
+
+  isLoginInProgress(): boolean {
+    return this.loginSession !== null
+  }
 
   cancelAddViaLogin(): void {
     const s = this.loginSession
     if (!s) return
+    this.loginSession = null
     s.cancelled = true
     this.closeLoginWindow()
     s.client.dispose()
@@ -1238,6 +1104,25 @@ export class AccountService {
       }
     })
     this.loginWindow = win
+    win.webContents?.setWindowOpenHandler?.(({ url }) => {
+      if (/^https?:\/\//i.test(url)) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 520,
+            height: 720,
+            autoHideMenuBar: true,
+            backgroundColor: '#ffffff',
+            webPreferences: {
+              contextIsolation: true,
+              nodeIntegration: false,
+              spellcheck: false
+            }
+          }
+        }
+      }
+      return { action: 'deny' }
+    })
     win.on('closed', () => {
       if (this.loginWindow !== win) return
       this.loginWindow = null
@@ -1284,7 +1169,7 @@ export class AccountService {
       const raw = fs.readFileSync(getLiveAuthPath(), 'utf8')
       if (fingerprintFromAuthContent(raw) === account.fingerprint) return raw
       if (!account.stableFingerprint || stableFingerprintFromAuthContent(raw) !== account.stableFingerprint) return null
-      const email = stringFromMetadata(readIdTokenClaims(raw)?.email)
+      const email = stringFromMetadata(extractAccountClaimsFromAuthContent(raw).email)
       return email && account.email.includes('@') && email.toLowerCase() !== account.email.toLowerCase() ? null : raw
     } catch {
       return null
@@ -1414,11 +1299,90 @@ export class AccountService {
       lastRefreshedAt: new Date().toISOString(),
       status: 'ok'
     }
+    const workspaceId = extractWorkspaceIdOnlyFromAuthContent(currentAuthContent, accessToken)
+    if (workspaceId && workspaceId !== account.workspaceId) patch.workspaceId = workspaceId
     if (email) patch.email = email
     if (snap.planType) patch.planType = snap.planType
     else if (planType) patch.planType = planType
 
-    return this.patchStoredAccount(account.id, patch, account.encryptedAuthBlobRef)
+    const updated = this.patchStoredAccount(account.id, patch, account.encryptedAuthBlobRef)
+    await this.discoverRelatedWorkspaces(updated, currentAuthContent, accessToken, email ?? updated.email)
+    return loadStore().accounts.find((item) => item.id === updated.id) ?? updated
+  }
+
+  private async discoverRelatedWorkspaces(
+    account: SavedAccount,
+    authContent: string,
+    accessToken: string,
+    fallbackEmail: string
+  ): Promise<void> {
+    const checkRaw = await fetchAccountsCheckByAccessToken(accessToken)
+    if (!checkRaw) return
+    const workspaces = extractWorkspacesFromAccountsCheck(checkRaw)
+    if (workspaces.length === 0) return
+
+    const currentWsId = account.workspaceId ?? extractWorkspaceIdOnlyFromAuthContent(authContent, accessToken)
+    const currentWs = workspaces.find((ws) => ws.accountId === currentWsId)
+    if (currentWs?.name && currentWs.name !== account.workspaceName) {
+      this.patchStoredAccount(account.id, { workspaceName: currentWs.name }, account.encryptedAuthBlobRef)
+    }
+
+    const ignored = new Set(loadStore().ignoredWorkspaceIds ?? [])
+    for (const ws of workspaces) {
+      if (ws.accountId === currentWsId) continue
+      if (ignored.has(ws.accountId)) continue
+      const existingByWs = loadStore().accounts.find((item) => item.workspaceId === ws.accountId)
+      if (existingByWs) {
+        if (ws.name && ws.name !== existingByWs.workspaceName) {
+          this.patchStoredAccount(existingByWs.id, { workspaceName: ws.name }, existingByWs.encryptedAuthBlobRef)
+        }
+        continue
+      }
+      if (this.discoveringWorkspaces.has(ws.accountId)) continue
+      this.discoveringWorkspaces.add(ws.accountId)
+      try {
+        let usageRaw: unknown
+        try {
+          usageRaw = await fetchUsageSnapshotByAccessToken(accessToken, ws.accountId)
+        } catch {
+          continue
+        }
+        const usageRoot = asRecord(usageRaw)
+        const usageEmail = stringFromMetadata(usageRoot?.email) ?? fallbackEmail
+        const usagePlan = stringFromMetadata(usageRoot?.plan_type ?? usageRoot?.planType) ?? ws.planType
+        const snap = mapUsagePayloadToSnapshot(usageRaw, usagePlan, null)
+        if (!snap) continue
+        const resetCredits = await fetchResetCreditsByAccessToken(accessToken, ws.accountId)
+        if (resetCredits) snap.resetCredits = resetCredits
+
+        const store = loadStore()
+        if (store.accounts.some((item) => item.workspaceId === ws.accountId)) continue
+        if ((store.ignoredWorkspaceIds ?? []).includes(ws.accountId)) continue
+
+        const clonedAuth = replaceAccountIdInAuthContent(authContent, ws.accountId)
+        const id = randomUUID()
+        const ref = `blob.${id}.enc`
+        writeEncryptedBlob(blobPathForRef(ref), clonedAuth)
+        store.accounts.push({
+          id,
+          email: usageEmail,
+          planType: snap.planType ?? usagePlan ?? null,
+          nickname: '',
+          fingerprint: fingerprintFromAuthContent(clonedAuth),
+          stableFingerprint: stableFingerprintFromAuthContent(clonedAuth) ?? undefined,
+          workspaceId: ws.accountId,
+          workspaceName: ws.name,
+          encryptedAuthBlobRef: ref,
+          lastQuotaSnapshot: snap,
+          status: 'ok',
+          addedAt: new Date().toISOString(),
+          lastRefreshedAt: new Date().toISOString()
+        })
+        saveStore(store)
+      } finally {
+        this.discoveringWorkspaces.delete(ws.accountId)
+      }
+    }
   }
 
   private async captureWarmupSnapshotFromClient(
@@ -1619,7 +1583,7 @@ export class AccountService {
         const raw = fs.readFileSync(live, 'utf8')
         liveFp = fingerprintFromAuthContent(raw)
         liveStable = stableFingerprintFromAuthContent(raw)
-        liveEmail = stringFromMetadata(readIdTokenClaims(raw)?.email)?.toLowerCase()
+        liveEmail = stringFromMetadata(extractAccountClaimsFromAuthContent(raw).email)?.toLowerCase()
       }
     } catch {
       liveFp = null
@@ -1627,12 +1591,17 @@ export class AccountService {
     }
     let storeMutated = false
     for (const a of store.accounts) {
-      if (a.stableFingerprint) continue
+      if (a.stableFingerprint && a.workspaceId !== undefined) continue
       try {
         const plain = readEncryptedBlob(blobPathForRef(a.encryptedAuthBlobRef))
         const s = stableFingerprintFromAuthContent(plain)
-        if (s && a.stableFingerprint !== s) {
+        const ws = extractWorkspaceIdOnlyFromAuthContent(plain)
+        if (s && a.stableFingerprint !== s && !a.stableFingerprint) {
           a.stableFingerprint = s
+          storeMutated = true
+        }
+        if (a.workspaceId === undefined) {
+          a.workspaceId = ws
           storeMutated = true
         }
       } catch {
@@ -1684,9 +1653,9 @@ export class AccountService {
       this.closeLoginWindow()
       const authContent = readAuthJsonFromHome(home)
       if (!extractAccessTokenFromAuthContent(authContent)) throw new Error('登录未生成有效的账号快照')
-      const claims = readIdTokenClaims(authContent)
-      let email = stringFromMetadata(claims?.email) ?? null
-      let planType = stringFromMetadata(asRecord(claims?.['https://api.openai.com/auth'])?.chatgpt_plan_type) ?? null
+      const claims = extractAccountClaimsFromAuthContent(authContent)
+      let email = stringFromMetadata(claims.email) ?? null
+      let planType = stringFromMetadata(claims.planType) ?? null
       if (!email) {
         const account = parseChatgptAccount(await client.readAccount(false))
         email = account.email
@@ -1699,12 +1668,12 @@ export class AccountService {
         email && account.email.toLowerCase() === email.toLowerCase()
       )?.id
       if (login.cancelled) throw new Error('已取消登录')
-      return this.saveLogin(authContent, email, planType, targetId)
+      return this.saveLogin(authContent, email, planType, targetId, claims.workspaceId)
     } catch (error) {
       if (login.cancelled) throw new Error('已取消登录')
       throw error
     } finally {
-      this.loginSession = null
+      if (this.loginSession === login) this.loginSession = null
       this.closeLoginWindow()
       client.dispose()
       try {
@@ -1746,59 +1715,80 @@ export class AccountService {
     await load
   }
 
-  private saveLogin(content: string, email: string | null, planType: string | null, accountId?: string): SavedAccount {
+  private saveLogin(
+    content: string,
+    email: string | null,
+    planType: string | null,
+    accountId?: string,
+    workspaceId?: string | null
+  ): SavedAccount {
     const store = loadStore()
-    const existing = store.accounts.find((account) => account.id === accountId)
+    let target = store.accounts.find((account) => account.id === accountId)
     const fingerprint = fingerprintFromAuthContent(content)
     const stableFingerprint = stableFingerprintFromAuthContent(content) ?? undefined
-    if (accountId && !existing) throw new Error('未找到账号')
-    const oldRef = existing?.encryptedAuthBlobRef
-    const livePath = getLiveAuthPath()
-    const previousLive = existing ? this.readMatchingLiveAuth(existing) : null
-    if (existing) {
-      let previousAuth = previousLive
-      if (!previousAuth && oldRef) {
+    const resolvedWorkspaceId = workspaceId ?? extractWorkspaceIdOnlyFromAuthContent(content)
+    if (accountId && !target) throw new Error('未找到账号')
+    if (target) {
+      let previousAuth = this.readMatchingLiveAuth(target)
+      if (!previousAuth && target.encryptedAuthBlobRef) {
         try {
-          previousAuth = readEncryptedBlob(blobPathForRef(oldRef))
+          previousAuth = readEncryptedBlob(blobPathForRef(target.encryptedAuthBlobRef))
         } catch {
-          /* 無法解密時仍可使用已保存的帳號資訊核對。 */
+          previousAuth = null
         }
       }
-      const expectedWorkspace = previousAuth ? asRecord(tryParseJsonObject(previousAuth)?.tokens)?.account_id : null
-      const actualWorkspace = asRecord(tryParseJsonObject(content)?.tokens)?.account_id
-      const wrongWorkspace = typeof expectedWorkspace === 'string' && expectedWorkspace !== actualWorkspace
-      const wrongAccount = existing.email.includes('@') && email?.toLowerCase() !== existing.email.toLowerCase()
-      const wrongFingerprint = !existing.email.includes('@') &&
-        existing.stableFingerprint && stableFingerprint !== existing.stableFingerprint
-      if (wrongWorkspace || wrongAccount || wrongFingerprint) {
-        throw new Error(`请使用原账号重新登录：${existing.email}`)
+      const wrongAccount = target.email.includes('@') && email?.toLowerCase() !== target.email.toLowerCase()
+      const wrongFingerprint = !target.email.includes('@') &&
+        target.stableFingerprint && stableFingerprint !== target.stableFingerprint
+      if (wrongAccount || wrongFingerprint) {
+        throw new Error(`请使用原账号重新登录：${target.email}`)
+      }
+      const expectedWorkspace = previousAuth ? extractWorkspaceIdOnlyFromAuthContent(previousAuth) : target.workspaceId ?? null
+      const differentWorkspace =
+        typeof expectedWorkspace === 'string' &&
+        typeof resolvedWorkspaceId === 'string' &&
+        expectedWorkspace !== resolvedWorkspaceId
+      if (differentWorkspace) {
+        target = store.accounts.find(
+          (account) =>
+            account.workspaceId === resolvedWorkspaceId &&
+            (!email || !account.email.includes('@') || account.email.toLowerCase() === email.toLowerCase())
+        )
       }
     }
 
+    const oldRef = target?.encryptedAuthBlobRef
+    const livePath = getLiveAuthPath()
+    const previousLive = target ? this.readMatchingLiveAuth(target) : null
     const ref = `blob.${randomUUID()}.enc`
     const nextLive = previousLive ? normalizeAuthContentForRuntime(content) : null
     const account: SavedAccount = {
-      id: existing?.id ?? randomUUID(),
-      email: email ?? existing?.email ?? '(未知邮箱)',
-      planType: planType ?? existing?.planType ?? null,
-      nickname: existing?.nickname ?? '',
+      id: target?.id ?? randomUUID(),
+      email: email ?? target?.email ?? '(未知邮箱)',
+      planType: planType ?? target?.planType ?? null,
+      nickname: target?.nickname ?? '',
       fingerprint,
       stableFingerprint,
+      workspaceId: resolvedWorkspaceId ?? target?.workspaceId ?? null,
+      workspaceName: target?.workspaceName ?? null,
       encryptedAuthBlobRef: ref,
-      lastQuotaSnapshot: existing?.lastQuotaSnapshot ?? null,
+      lastQuotaSnapshot: target?.lastQuotaSnapshot ?? null,
       status: 'ok',
-      addedAt: existing?.addedAt ?? new Date().toISOString(),
-      lastRefreshedAt: existing?.lastRefreshedAt ?? null
+      addedAt: target?.addedAt ?? new Date().toISOString(),
+      lastRefreshedAt: target?.lastRefreshedAt ?? null
+    }
+    if (resolvedWorkspaceId && store.ignoredWorkspaceIds?.includes(resolvedWorkspaceId)) {
+      store.ignoredWorkspaceIds = store.ignoredWorkspaceIds.filter((item) => item !== resolvedWorkspaceId)
     }
     writeEncryptedBlob(blobPathForRef(ref), content)
     let liveUpdated = false
     try {
-      if (previousLive && nextLive && existing && this.readMatchingLiveAuth(existing) === previousLive) {
+      if (previousLive && nextLive && target && this.readMatchingLiveAuth(target) === previousLive) {
         backupLiveAuthIfExists(livePath)
         atomicWriteFile(livePath, nextLive)
         liveUpdated = true
       }
-      if (existing) Object.assign(existing, account)
+      if (target) Object.assign(target, account)
       else store.accounts.push(account)
       saveStore(store)
     } catch (error) {
@@ -2503,6 +2493,7 @@ export class AccountService {
   ): Promise<{ accountId: string; outcome: ImportPlainOutcome }> {
     const fingerprint = fingerprintFromAuthContent(content)
     const stable = stableFingerprintFromAuthContent(content)
+    const claims = extractAccountClaimsFromAuthContent(content)
     const store = loadStore()
     const existing = store.accounts.find(
       (a) => a.fingerprint === fingerprint || (!!stable && a.stableFingerprint === stable)
@@ -2511,6 +2502,7 @@ export class AccountService {
       if (existing.fingerprint !== fingerprint) {
         existing.fingerprint = fingerprint
         if (stable) existing.stableFingerprint = stable
+        if (claims.workspaceId) existing.workspaceId = claims.workspaceId
         writeEncryptedBlob(blobPathForRef(existing.encryptedAuthBlobRef), content)
         saveStore(store)
         return { accountId: existing.id, outcome: 'updated' }
@@ -2522,11 +2514,12 @@ export class AccountService {
     writeEncryptedBlob(blobPathForRef(ref), content)
     const acc: SavedAccount = {
       id,
-      email: metadata?.email ?? placeholderEmail,
-      planType: metadata?.planType ?? null,
+      email: metadata?.email ?? claims.email ?? placeholderEmail,
+      planType: metadata?.planType ?? claims.planType ?? null,
       nickname: metadata?.nickname ?? '',
       fingerprint,
       stableFingerprint: stable ?? undefined,
+      workspaceId: claims.workspaceId,
       encryptedAuthBlobRef: ref,
       lastQuotaSnapshot: metadata?.lastQuotaSnapshot ?? null,
       status: metadata?.status ?? 'idle',
@@ -2579,7 +2572,14 @@ export class AccountService {
     if (idx < 0) return false
 
     const acc = store.accounts[idx]
-    // 删除加密 blob 文件
+    const hasSiblingSameEmail = store.accounts.some(
+      (item, index) => index !== idx && item.email.toLowerCase() === acc.email.toLowerCase()
+    )
+    if (acc.workspaceId && hasSiblingSameEmail) {
+      const ignored = new Set(store.ignoredWorkspaceIds ?? [])
+      ignored.add(acc.workspaceId)
+      store.ignoredWorkspaceIds = Array.from(ignored)
+    }
     try {
       const blobPath = blobPathForRef(acc.encryptedAuthBlobRef)
       if (fs.existsSync(blobPath)) {

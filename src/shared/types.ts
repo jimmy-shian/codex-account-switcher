@@ -50,6 +50,8 @@ export interface QuotaSnapshot {
   resetCredits?: ResetCreditsInfo | null
 }
 
+export type LoginMode = 'embedded' | 'external' | 'device'
+
 export interface SavedAccount {
   id: string
   email: string
@@ -58,6 +60,8 @@ export interface SavedAccount {
   fingerprint: string
   /** 不含 token 的指纹，用于 Live 与列表匹配；旧数据可在 listAccounts 时补全 */
   stableFingerprint?: string
+  workspaceId?: string | null
+  workspaceName?: string | null
   encryptedAuthBlobRef: string
   lastQuotaSnapshot: QuotaSnapshot | null
   status: AccountStatus
@@ -75,6 +79,7 @@ export interface SwitchResult {
 export interface AccountsStoreFile {
   version: 1
   accounts: SavedAccount[]
+  ignoredWorkspaceIds?: string[]
 }
 
 export interface ImportAuthJsonError {

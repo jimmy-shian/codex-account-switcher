@@ -43,7 +43,7 @@ function dotClassForPill(pillCls: string): string {
   return 'status-dot dot-neutral'
 }
 
-function OpIcon({ kind }: { kind: 'switch' | 'refresh' | 'warmup' | 'delete' }) {
+function OpIcon({ kind }: { kind: 'switch' | 'relogin' | 'refresh' | 'warmup' | 'delete' }) {
   const common = {
     width: 13,
     height: 13,
@@ -62,6 +62,15 @@ function OpIcon({ kind }: { kind: 'switch' | 'refresh' | 'warmup' | 'delete' }) 
         <path d="M4 7h16" />
         <path d="m16 21 4-4-4-4" />
         <path d="M20 17H4" />
+      </svg>
+    )
+  }
+  if (kind === 'relogin') {
+    return (
+      <svg {...common}>
+        <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+        <path d="m10 17 5-5-5-5" />
+        <path d="M15 12H3" />
       </svg>
     )
   }
@@ -212,8 +221,31 @@ export const AccountTable = memo(function AccountTable({
                     {row.isActive ? <span className="plan-badge plan-badge-active">{t('当前')}</span> : null}
                     <span className={row.planBadgeClass}>{row.planText}</span>
                   </div>
+                  <button
+                    type="button"
+                    className="account-relogin-btn"
+                    disabled={loginInProgress}
+                    onClick={() => onRelogin(a.id)}
+                    title={t('重登')}
+                    aria-label={`${t('重登')} ${a.email}`}
+                  >
+                    <OpIcon kind="relogin" />
+                  </button>
                 </div>
-                <div className="account-sub">AUTH | {(a.stableFingerprint ?? a.fingerprint).slice(0, 12).toUpperCase()}</div>
+                <div
+                  className="account-sub"
+                  title={[
+                    `AUTH | ${(a.stableFingerprint ?? a.fingerprint).slice(0, 12).toUpperCase()}`,
+                    a.workspaceId ? `WS ${a.workspaceId.slice(0, 8).toUpperCase()}` : '',
+                    a.workspaceName ?? ''
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                >
+                  AUTH | {(a.stableFingerprint ?? a.fingerprint).slice(0, 12).toUpperCase()}
+                  {a.workspaceId ? ` · WS ${a.workspaceId.slice(0, 8).toUpperCase()}` : ''}
+                  {a.workspaceName ? ` · ${a.workspaceName}` : ''}
+                </div>
                 {resetCredits ? <div className="account-sub reset-credits-badge">{resetCredits}</div> : null}
               </td>
               <td className="cell-5h">
@@ -264,7 +296,7 @@ export const AccountTable = memo(function AccountTable({
                     disabled={loginInProgress}
                     onClick={() => onRelogin(a.id)}
                   >
-                    {row.pill.text} · {t('重新登录')}
+                    {row.pill.text}
                   </button>
                 ) : row.quotaLoading ? (
                   <span className="quota-cell-loading quota-cell-loading-inline" aria-label={t('刷新中')}>

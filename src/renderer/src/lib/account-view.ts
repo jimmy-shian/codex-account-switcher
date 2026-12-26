@@ -17,11 +17,20 @@ export function planBadgeText(planType: string | null | undefined): string {
   const p = String(planType ?? '')
     .trim()
     .toUpperCase()
-  return p || 'UNKNOWN'
+  if (!p) return 'UNKNOWN'
+  if (p.includes('BUSINESS')) return 'BUSINESS'
+  if (p.includes('ENTERPRISE')) return 'ENTERPRISE'
+  if (p === 'EDUCATION' || p === 'EDU') return 'EDU'
+  return p
 }
 
 export function planBadgeClass(planText: string): string {
-  return planText === 'PLUS' ? 'plan-badge plan-badge-plus' : 'plan-badge'
+  if (planText === 'PLUS') return 'plan-badge plan-badge-plus'
+  if (planText === 'BUSINESS' || planText === 'TEAM' || planText === 'ENTERPRISE' || planText === 'EDU') {
+    return 'plan-badge plan-badge-business'
+  }
+  if (planText === 'PRO') return 'plan-badge plan-badge-pro'
+  return 'plan-badge'
 }
 
 export function statusPill(status: SavedAccount['status'], t: TFn): { cls: string; text: string } {

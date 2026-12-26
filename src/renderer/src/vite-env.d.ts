@@ -11,6 +11,7 @@ import type {
   ExportAuthJsonSummary,
   ImportAuthJsonSummary,
   LiveSessionInfo,
+  LoginMode,
   PathsSnapshot,
   QuotaViewMode,
   SavedAccount,
@@ -52,8 +53,9 @@ declare global {
     codexSwitcher: {
       listAccounts: () => Promise<ListResult>
       onAccountsUpdated: (listener: () => void) => () => void
-      addViaLogin: (mode?: 'embedded', accountId?: string) => Promise<ListResult>
+      addViaLogin: (mode?: LoginMode, accountId?: string) => Promise<ListResult>
       addViaLoginCancel: () => Promise<void>
+      isLoginInProgress: () => Promise<boolean>
       clearLoginSession: () => Promise<void>
       importAuthJsonFile: () => Promise<ImportAuthJsonResponse>
       exportAuthJsonFile: () => Promise<ExportAuthJsonSummary>

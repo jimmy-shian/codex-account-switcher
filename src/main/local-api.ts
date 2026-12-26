@@ -16,6 +16,7 @@ export interface LocalApiAccountView {
   email: string
   nickname: string
   planType: string | null
+  workspaceId?: string | null
   status: SavedAccount['status']
   isActive: boolean
   lastRefreshedAt: string | null
@@ -42,6 +43,7 @@ export function toAccountView(account: SavedAccount, activeAccountId: string | n
     email: account.email,
     nickname: account.nickname,
     planType: account.planType,
+    workspaceId: account.workspaceId ?? null,
     status: account.status,
     isActive: account.id === activeAccountId,
     lastRefreshedAt: account.lastRefreshedAt,

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { CodexTerminal, QuotaViewMode } from '@shared/types'
+import type { CodexTerminal, LoginMode, QuotaViewMode } from '@shared/types'
 import type { ThemeMode } from '@shared/theme'
 
 contextBridge.exposeInMainWorld('codexSwitcher', {
@@ -9,8 +9,9 @@ contextBridge.exposeInMainWorld('codexSwitcher', {
     ipcRenderer.on('accounts:updated', onUpdate)
     return () => ipcRenderer.removeListener('accounts:updated', onUpdate)
   },
-  addViaLogin: (mode?: string, accountId?: string) => ipcRenderer.invoke('accounts:addViaLogin', mode, accountId),
+  addViaLogin: (mode?: LoginMode, accountId?: string) => ipcRenderer.invoke('accounts:addViaLogin', mode, accountId),
   addViaLoginCancel: () => ipcRenderer.invoke('accounts:addViaLoginCancel'),
+  isLoginInProgress: () => ipcRenderer.invoke('accounts:isLoginInProgress'),
   clearLoginSession: () => ipcRenderer.invoke('accounts:clearLoginSession'),
   importAuthJsonFile: () => ipcRenderer.invoke('accounts:importAuthJsonFile'),
   exportAuthJsonFile: () => ipcRenderer.invoke('accounts:exportAuthJsonFile'),

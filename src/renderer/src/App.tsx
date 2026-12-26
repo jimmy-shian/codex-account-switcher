@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { LiveSessionInfo, QuotaViewMode, SavedAccount } from '@shared/types'
+import type { LiveSessionInfo, LoginMode, QuotaViewMode, SavedAccount } from '@shared/types'
 import { isQuotaViewMode } from '@shared/types'
 import { getNearestResetTs, getQuotaDisplayWindows } from '@shared/quota-summary'
 import { isUiLocale, type UiLocale } from '@shared/i18n'
 import { AccountTable, buildAccountRows } from './components/AccountTable'
 import { LiveBanner, LoginWaitHint } from './components/LiveBanner'
-import { DeleteConfirmModal, RefreshIndicator, ToastStack, WarmupConfirmModal } from './components/Modals'
+import { DeleteConfirmModal, LoginModeModal, RefreshIndicator, ToastStack, WarmupConfirmModal } from './components/Modals'
 import { PathSettings } from './components/PathSettings'
 import { SettingsPanel } from './components/SettingsPanel'
 import './components/settings-panel.css'
@@ -27,6 +27,7 @@ export default function App() {
   const [quotaFilter, setQuotaFilter] = useState<QuotaFilterValue>('all')
   const [sortConfig, setSortConfig] = useState<SortConfig | null>(null)
   const [loginInProgress, setLoginInProgress] = useState(false)
+  const [loginModalTarget, setLoginModalTarget] = useState<{ accountId?: string; email?: string } | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [warmupConfirm, setWarmupConfirm] = useState<WarmupConfirmTarget | null>(null)
@@ -98,6 +99,12 @@ export default function App() {
         if (isQuotaViewMode(savedView)) setQuotaViewMode(savedView)
       } catch {
         /* 讀不到時維持 both */
+      }
+      try {
+        const inProgress = await window.codexSwitcher.isLoginInProgress()
+        if (inProgress) setLoginInProgress(true)
+      } catch {
+        return
       }
     })()
   }, [])
@@ -208,23 +215,43 @@ export default function App() {
     }
   }
 
-  const onLogin = async (accountId?: string) => {
+  const onLogin = async (mode: LoginMode, accountId?: string) => {
     if (loginPendingRef.current) return
     loginPendingRef.current = true
     setLoginInProgress(true)
+    let stuckLogin = false
     try {
-      const r = await window.codexSwitcher.addViaLogin('embedded', accountId)
+      const r = await window.codexSwitcher.addViaLogin(mode, accountId)
       applyListState(r)
       showToast(t(accountId ? '账号已重新登录' : '账号已添加'))
     } catch (e) {
       const msg = cleanErrorMessage(e instanceof Error ? e.message : String(e))
-      if (msg === '已取消登录') showToast(t('已取消登录'))
-      else if (msg !== '已取消') showToast(t(msg))
+      if (msg.includes('已有登录正在进行') || msg.includes('已有登入正在進行')) {
+        stuckLogin = true
+        setLoginInProgress(true)
+        showToast(t('已有登录正在进行'))
+      } else if (msg === '已取消登录') {
+        showToast(t('已取消登录'))
+      } else if (msg !== '已取消') {
+        showToast(t(msg))
+      }
     } finally {
       loginPendingRef.current = false
-      setLoginInProgress(false)
+      if (!stuckLogin) setLoginInProgress(false)
     }
   }
+
+  const onCancelLogin = useCallback(() => {
+    void window.codexSwitcher.addViaLoginCancel().finally(() => {
+      loginPendingRef.current = false
+      setLoginInProgress(false)
+    })
+  }, [])
+
+  const openLoginModal = useCallback((accountId?: string, email?: string) => {
+    if (loginPendingRef.current) return
+    setLoginModalTarget({ accountId, email })
+  }, [])
 
   /** 匯入目前 Live auth.json，再刷新全部額度 */
   const onImportLive = async () => {
@@ -442,7 +469,7 @@ export default function App() {
   const onToggleCodexCb = useCallback(() => void onToggleCodex(), [onToggleCodex])
 
   onImportLiveRef.current = () => void onImportLive()
-  onAddRef.current = () => void onLogin()
+  onAddRef.current = () => openLoginModal()
 
   return (
     <div className="app">
@@ -453,7 +480,7 @@ export default function App() {
         t={t}
         onChangeFilter={setQuotaFilter}
         onOpenSettings={() => setSettingsOpen(true)}
-        onAdd={() => void onLogin()}
+        onAdd={() => openLoginModal()}
         onImportLive={() => void onImportLive()}
         onWarmup={() => setWarmupConfirm({ mode: 'batch' })}
         onCopyAgentPrompt={() => {
@@ -480,7 +507,7 @@ export default function App() {
         onToggleCodex={onToggleCodexCb}
       />
       {loginInProgress ? (
-        <LoginWaitHint onCancel={() => void window.codexSwitcher.addViaLoginCancel()} t={t} />
+        <LoginWaitHint onCancel={onCancelLogin} t={t} />
       ) : null}
       {liveInfo ? <LiveBanner liveInfo={liveInfo} locale={locale} refreshUi={quota.ui} t={t} /> : null}
 
@@ -499,7 +526,10 @@ export default function App() {
             onSort={onSort}
             onSwitch={onSwitchCb}
             loginInProgress={loginInProgress}
-            onRelogin={(id) => void onLogin(id)}
+            onRelogin={(id) => {
+              const hit = accounts.find((item) => item.id === id)
+              openLoginModal(id, hit?.email)
+            }}
             onOpenCodexWindow={onOpenCodexWindowCb}
             onRefreshRow={onRefreshRowCb}
             onWarmupRow={onWarmupRowCb}
@@ -535,6 +565,19 @@ export default function App() {
           t={t}
           onCancel={() => setDeleteTarget(null)}
           onConfirm={() => void confirmDelete()}
+        />
+      ) : null}
+
+      {loginModalTarget ? (
+        <LoginModeModal
+          email={loginModalTarget.email}
+          t={t}
+          onCancel={() => setLoginModalTarget(null)}
+          onSelect={(mode) => {
+            const target = loginModalTarget
+            setLoginModalTarget(null)
+            void onLogin(mode, target.accountId)
+          }}
         />
       ) : null}
 
