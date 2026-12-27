@@ -149,6 +149,26 @@ function extractOrganizationIdFromClaims(claims: Record<string, unknown> | null)
   )
 }
 
+export function extractAccessTokenWorkspaceId(content: string, accessToken?: string | null): string | null {
+  const resolvedAccessToken = accessToken ?? extractAccessTokenFromAuthContent(content)
+  const accessClaims = resolvedAccessToken ? decodeJwtPayload(resolvedAccessToken) : null
+  return (
+    extractChatgptAccountIdFromClaims(accessClaims) ??
+    extractWorkspaceIdFromClaims(accessClaims)
+  )
+}
+
+export function isAccessTokenWorkspaceAligned(
+  content: string,
+  targetWorkspaceId?: string | null
+): boolean {
+  const expected = normalizeAccountOrWorkspaceId(targetWorkspaceId) ?? readTokenAccountIdFromAuthContent(content)
+  if (!expected) return true
+  const tokenWorkspace = extractAccessTokenWorkspaceId(content)
+  if (!tokenWorkspace) return true
+  return tokenWorkspace === expected
+}
+
 export function extractWorkspaceIdOnlyFromAuthContent(content: string, accessToken?: string | null): string | null {
   const tokenAccountId = readTokenAccountIdFromAuthContent(content)
   if (tokenAccountId) return tokenAccountId

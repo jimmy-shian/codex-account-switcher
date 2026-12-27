@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   request: vi.fn(),
   start: vi.fn(),
   readAccount: vi.fn(),
+  listAccountSessions: vi.fn(),
+  switchAccountSession: vi.fn(),
   windows: [] as object[]
 }))
 
@@ -52,6 +54,9 @@ vi.mock('./codex-rpc', () => ({
     constructor(_codex: string, private home: string) {}
     start = mocks.start
     readAccount = mocks.readAccount
+    listAccountSessions = (refresh?: boolean) => mocks.listAccountSessions(refresh, this.home)
+    switchAccountSession = (sessionId: string, accountId: string, allowBrowserLogin?: boolean) =>
+      mocks.switchAccountSession(sessionId, accountId, allowBrowserLogin, this.home)
     loginWithChatgpt = async () => ({ loginId: 'login', authUrl: 'https://example.test' })
     waitLoginCompleted = async () => {
       fs.writeFileSync(path.join(this.home, 'auth.json'), mocks.authFromLogin)
@@ -113,6 +118,8 @@ describe('saved credentials and quota refresh', () => {
     mocks.windows.length = 0
     mocks.start.mockReset().mockResolvedValue(undefined)
     mocks.readAccount.mockReset()
+    mocks.listAccountSessions.mockReset()
+    mocks.switchAccountSession.mockReset()
     mocks.request.mockReset()
   })
 
@@ -412,5 +419,141 @@ describe('saved credentials and quota refresh', () => {
     await expect(first).rejects.toThrow('已取消登录')
     await expect(second).resolves.toMatchObject({ email: 'retry@example.test', status: 'ok' })
     expect(service.isLoginInProgress()).toBe(false)
+  })
+
+  it('aligns mismatched workspace access_token via accountSession/switch before writing live auth', async () => {
+    const makeJwt = (payload: Record<string, unknown>) =>
+      `h.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.s`
+    const personalAccess = makeJwt({
+      email: 'member@nkust.edu.tw',
+      'https://api.openai.com/auth': { chatgpt_plan_type: 'free', chatgpt_account_id: 'ws-personal' }
+    })
+    const teamAccess = makeJwt({
+      email: 'member@nkust.edu.tw',
+      'https://api.openai.com/auth': { chatgpt_plan_type: 'team', chatgpt_account_id: 'ws-team' }
+    })
+    const brokenTeamAuth = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: {
+        id_token: personalAccess,
+        access_token: personalAccess,
+        refresh_token: 'shared-refresh',
+        account_id: 'ws-team'
+      }
+    })
+    const account = storeAccount(brokenTeamAuth, 'ok')
+    const storePath = path.join(mocks.directory, 'accounts.json')
+    const storeData = JSON.parse(fs.readFileSync(storePath, 'utf8'))
+    storeData.accounts[0].workspaceId = 'ws-team'
+    storeData.accounts[0].planType = 'team'
+    fs.writeFileSync(storePath, JSON.stringify(storeData))
+
+    let seedAccountId: string | null = null
+    mocks.listAccountSessions.mockImplementationOnce(async (_refresh: boolean, home: string) => {
+      const seed = JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8'))
+      seedAccountId = seed.tokens.account_id
+      return { activeSessionId: 'sess-1', sessions: [{ sessionId: 'sess-1', isActive: true }] }
+    })
+    mocks.switchAccountSession.mockImplementationOnce(
+      async (_sessionId: string, targetWs: string, _allowBrowser: boolean, home: string) => {
+        const updated = JSON.stringify({
+          auth_mode: 'chatgpt',
+          tokens: {
+            id_token: personalAccess,
+            access_token: teamAccess,
+            refresh_token: 'shared-refresh',
+            account_id: targetWs
+          }
+        })
+        fs.writeFileSync(path.join(home, 'auth.json'), updated)
+        return { activeSessionId: 'sess-1', sessions: [] }
+      }
+    )
+
+    const service = new AccountService()
+    const switched = await service.switchAccount(account.id)
+    expect(switched.success).toBe(true)
+    expect(seedAccountId).toBe('ws-personal')
+    expect(mocks.switchAccountSession).toHaveBeenCalledWith('sess-1', 'ws-team', false, expect.any(String))
+
+    const liveWritten = JSON.parse(fs.readFileSync(path.join(mocks.directory, 'auth.json'), 'utf8'))
+    expect(liveWritten.tokens.account_id).toBe('ws-team')
+    expect(liveWritten.tokens.access_token).toBe(teamAccess)
+
+    const persistedBlob = fs.readFileSync(path.join(mocks.directory, account.encryptedAuthBlobRef), 'utf8')
+    expect(JSON.parse(persistedBlob.slice(10)).tokens.access_token).toBe(teamAccess)
+  })
+
+  it('aborts switch without overwriting live auth when workspace alignment requires browser login', async () => {
+    const makeJwt = (payload: Record<string, unknown>) =>
+      `h.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.s`
+    const personalAccess = makeJwt({
+      email: 'sso@company.test',
+      'https://api.openai.com/auth': { chatgpt_plan_type: 'free', chatgpt_account_id: 'ws-personal' }
+    })
+    const brokenTeamAuth = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: {
+        id_token: personalAccess,
+        access_token: personalAccess,
+        refresh_token: 'shared-refresh',
+        account_id: 'ws-sso'
+      }
+    })
+    const account = storeAccount(brokenTeamAuth, 'ok')
+    const storePath = path.join(mocks.directory, 'accounts.json')
+    const storeData = JSON.parse(fs.readFileSync(storePath, 'utf8'))
+    storeData.accounts[0].workspaceId = 'ws-sso'
+    fs.writeFileSync(storePath, JSON.stringify(storeData))
+
+    const previousLive = JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'keep-me', account_id: 'ws-keep' } })
+    fs.writeFileSync(path.join(mocks.directory, 'auth.json'), previousLive)
+
+    mocks.listAccountSessions.mockResolvedValueOnce({ activeSessionId: 'sess-sso', sessions: [] })
+    mocks.switchAccountSession.mockResolvedValueOnce({ auth_url: 'https://auth.openai.com/sso', login_id: 'login-sso' })
+
+    const service = new AccountService()
+    const switched = await service.switchAccount(account.id)
+    expect(switched.success).toBe(false)
+    expect(switched.warning).toBe('该工作区需要重新登录')
+    expect(fs.readFileSync(path.join(mocks.directory, 'auth.json'), 'utf8')).toBe(previousLive)
+  })
+
+  it('aborts switch without writing live auth when signal is aborted during alignment', async () => {
+    const makeJwt = (payload: Record<string, unknown>) =>
+      `h.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.s`
+    const personalAccess = makeJwt({
+      email: 'abort@company.test',
+      'https://api.openai.com/auth': { chatgpt_plan_type: 'free', chatgpt_account_id: 'ws-personal' }
+    })
+    const brokenTeamAuth = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: {
+        id_token: personalAccess,
+        access_token: personalAccess,
+        refresh_token: 'shared-refresh',
+        account_id: 'ws-team'
+      }
+    })
+    const account = storeAccount(brokenTeamAuth, 'ok')
+    const storePath = path.join(mocks.directory, 'accounts.json')
+    const storeData = JSON.parse(fs.readFileSync(storePath, 'utf8'))
+    storeData.accounts[0].workspaceId = 'ws-team'
+    fs.writeFileSync(storePath, JSON.stringify(storeData))
+
+    const previousLive = JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'keep-me', account_id: 'ws-keep' } })
+    fs.writeFileSync(path.join(mocks.directory, 'auth.json'), previousLive)
+
+    const abortController = new AbortController()
+    mocks.listAccountSessions.mockImplementationOnce(async () => {
+      abortController.abort()
+      return { activeSessionId: 'sess-abort', sessions: [] }
+    })
+
+    const service = new AccountService()
+    const switched = await service.switchAccount(account.id, { signal: abortController.signal })
+    expect(switched.success).toBe(false)
+    expect(switched.cancelled).toBe(true)
+    expect(fs.readFileSync(path.join(mocks.directory, 'auth.json'), 'utf8')).toBe(previousLive)
   })
 })

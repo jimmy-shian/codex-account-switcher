@@ -130,11 +130,24 @@ export function ToastStack({ toasts }: { toasts: ToastItem[] }) {
   )
 }
 
-export function RefreshIndicator({ text }: { text: string }) {
+export function RefreshIndicator({
+  text,
+  onCancel,
+  cancelLabel
+}: {
+  text: string
+  onCancel?: () => void
+  cancelLabel?: string
+}) {
   return (
-    <div className="global-refreshing-float">
+    <div className={`global-refreshing-float${onCancel ? ' is-interactive' : ''}`}>
       <span className="quota-spinner" aria-hidden />
       <span>{text}</span>
+      {onCancel ? (
+        <button type="button" className="btn btn-sm btn-ghost" onClick={onCancel}>
+          {cancelLabel ?? '取消'}
+        </button>
+      ) : null}
     </div>
   )
 }

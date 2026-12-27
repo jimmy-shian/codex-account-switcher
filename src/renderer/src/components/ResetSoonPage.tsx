@@ -30,22 +30,18 @@ export const ResetSoonPage = memo(function ResetSoonPage({
   activeId,
   locale,
   nowSec,
-  busy,
   t,
   onSwitch,
   onOpenCodexWindow,
-  onRefreshAll,
   onCopyEmail
 }: {
   accounts: SavedAccount[]
   activeId: string | null
   locale: UiLocale
   nowSec: number
-  busy: boolean
   t: TFn
   onSwitch: (id: string) => void
   onOpenCodexWindow: () => void
-  onRefreshAll: () => void
   onCopyEmail: (email: string) => void
 }) {
   const [range, setRange] = useState<RangeFilter>(72)
@@ -106,9 +102,6 @@ export const ResetSoonPage = memo(function ResetSoonPage({
         </div>
         <div className="reset-meta">
           <span className="reset-count">{t(`共 ${items.length} 项`)}</span>
-          <button type="button" className="btn btn-sm btn-toolbar" disabled={busy} onClick={onRefreshAll}>
-            {t('刷新全部')}
-          </button>
         </div>
       </div>
 

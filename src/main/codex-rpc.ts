@@ -393,6 +393,22 @@ export class CodexRpcClient {
     return this.request('account/read', { refreshToken }, ACCOUNT_READ_TIMEOUT_MS)
   }
 
+  async listAccountSessions(refreshWorkspaceMetadata = true): Promise<unknown> {
+    return this.request('accountSession/list', { refreshWorkspaceMetadata }, CHAT_SEND_TIMEOUT_MS)
+  }
+
+  async switchAccountSession(
+    sessionId: string,
+    accountId: string,
+    allowBrowserLogin = false
+  ): Promise<unknown> {
+    return this.request(
+      'accountSession/switch',
+      { sessionId, accountId, allowBrowserLogin },
+      CHAT_SEND_TIMEOUT_MS
+    )
+  }
+
   async readRateLimits(): Promise<unknown> {
     return this.request('account/rateLimits/read', {})
   }

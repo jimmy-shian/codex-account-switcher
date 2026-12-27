@@ -3,7 +3,7 @@ import type { AppPage } from '@shared/types'
 import type { QuotaFilterCounts, QuotaFilterValue, TFn } from '../types'
 import { AnimatedSelect, type AnimatedSelectOption } from './AnimatedSelect'
 
-function ToolbarIcon({ kind }: { kind: 'add' | 'import' | 'warmup' | 'copy' | 'settings' }) {
+function ToolbarIcon({ kind }: { kind: 'add' | 'refresh' | 'import' | 'warmup' | 'copy' | 'settings' }) {
   const common = {
     width: 14,
     height: 14,
@@ -20,6 +20,14 @@ function ToolbarIcon({ kind }: { kind: 'add' | 'import' | 'warmup' | 'copy' | 's
       <svg {...common}>
         <path d="M12 5v14" />
         <path d="M5 12h14" />
+      </svg>
+    )
+  }
+  if (kind === 'refresh') {
+    return (
+      <svg {...common}>
+        <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+        <path d="M21 3v6h-6" />
       </svg>
     )
   }
@@ -66,6 +74,7 @@ export const Toolbar = memo(function Toolbar({
   onChangeFilter,
   onOpenSettings,
   onAdd,
+  onRefreshAll,
   onImportLive,
   onWarmup,
   onCopyAgentPrompt
@@ -80,6 +89,7 @@ export const Toolbar = memo(function Toolbar({
   onChangeFilter: (value: QuotaFilterValue) => void
   onOpenSettings: () => void
   onAdd: () => void
+  onRefreshAll: () => void
   onImportLive: () => void
   onWarmup: () => void
   onCopyAgentPrompt: () => void
@@ -129,6 +139,10 @@ export const Toolbar = memo(function Toolbar({
         <button type="button" className="btn btn-toolbar" onClick={onAdd} title={t('添加账号')} aria-label={t('添加账号')}>
           <ToolbarIcon kind="add" />
           <span className="btn-label">{t('添加账号')}</span>
+        </button>
+        <button type="button" className="btn btn-toolbar" onClick={onRefreshAll} disabled={busy} title={t('刷新全部')} aria-label={t('刷新全部')}>
+          <ToolbarIcon kind="refresh" />
+          <span className="btn-label">{t('刷新全部')}</span>
         </button>
         <button type="button" className="btn btn-toolbar btn-sync" onClick={onImportLive} disabled={busy} title={t('汇入当前 Live auth.json，并刷新全部额度')} aria-label={t('汇入 Live')}>
           <ToolbarIcon kind="import" />

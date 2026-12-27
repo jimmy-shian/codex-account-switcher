@@ -26,11 +26,13 @@ import { getQuotaDisplayWindows } from '@shared/quota-summary'
 import {
   decodeJwtPayload,
   extractAccessTokenFromAuthContent,
+  extractAccessTokenWorkspaceId,
   extractAccountClaimsFromAuthContent,
   extractStringTokenFromAuthContent,
   extractWorkspaceHeaderFromAuthContent,
   extractWorkspaceIdOnlyFromAuthContent,
   extractWorkspacesFromAccountsCheck,
+  isAccessTokenWorkspaceAligned,
   replaceAccountIdInAuthContent
 } from './auth-identity'
 import { atomicWriteAuthJson, atomicWriteFile, backupLiveAuthIfExists } from './auth-atomic'
@@ -1256,15 +1258,35 @@ export class AccountService {
     const hasRefreshToken = Boolean(extractRefreshTokenFromAuthContent(currentAuthContent))
     let tokenRefreshed = false
 
+    const targetWorkspaceId = account.workspaceId ?? extractWorkspaceIdOnlyFromAuthContent(currentAuthContent, accessToken)
+    const alignCurrent = async (content: string): Promise<{ content: string; aligned: boolean }> => {
+      if (!targetWorkspaceId || isAccessTokenWorkspaceAligned(content, targetWorkspaceId)) {
+        return { content, aligned: true }
+      }
+      const aligned = await this.alignAuthContentToWorkspace(content, targetWorkspaceId)
+      return { content: aligned.aligned ? aligned.content : content, aligned: aligned.aligned }
+    }
+
     const renew = async () => {
       const refreshed = await refreshAuthContentAccessToken(currentAuthContent)
-      saveAuth(refreshed.content)
-      currentAuthContent = refreshed.content
+      const aligned = await alignCurrent(refreshed.content)
+      const nextContent = aligned.content
+      const nextAccessToken = extractAccessTokenFromAuthContent(nextContent) ?? refreshed.accessToken
+      saveAuth(nextContent)
+      currentAuthContent = nextContent
       tokenRefreshed = true
-      return refreshed.accessToken
+      return nextAccessToken
     }
     if (hasRefreshToken && (!accessToken || shouldRefreshAccessToken(accessToken))) accessToken = await renew()
     if (!accessToken) return null
+    if (targetWorkspaceId && !isAccessTokenWorkspaceAligned(currentAuthContent, targetWorkspaceId)) {
+      const aligned = await alignCurrent(currentAuthContent)
+      if (aligned.aligned && aligned.content !== currentAuthContent) {
+        saveAuth(aligned.content)
+        currentAuthContent = aligned.content
+        accessToken = extractAccessTokenFromAuthContent(currentAuthContent) ?? accessToken
+      }
+    }
 
     let usageRaw: unknown
     try {
@@ -1359,7 +1381,8 @@ export class AccountService {
         if (store.accounts.some((item) => item.workspaceId === ws.accountId)) continue
         if ((store.ignoredWorkspaceIds ?? []).includes(ws.accountId)) continue
 
-        const clonedAuth = replaceAccountIdInAuthContent(authContent, ws.accountId)
+        const aligned = await this.alignAuthContentToWorkspace(authContent, ws.accountId)
+        const clonedAuth = aligned.content
         const id = randomUUID()
         const ref = `blob.${id}.enc`
         writeEncryptedBlob(blobPathForRef(ref), clonedAuth)
@@ -1817,7 +1840,97 @@ export class AccountService {
     return account
   }
 
-  async switchAccount(accountId: string): Promise<SwitchResult> {
+  private async alignAuthContentToWorkspace(
+    authContent: string,
+    targetWorkspaceId: string | null | undefined,
+    signal?: AbortSignal
+  ): Promise<{ content: string; aligned: boolean; cancelled?: boolean; reason?: string }> {
+    const target =
+      typeof targetWorkspaceId === 'string' && targetWorkspaceId.trim().length > 0
+        ? targetWorkspaceId.trim()
+        : extractWorkspaceIdOnlyFromAuthContent(authContent)
+    if (!target) return { content: authContent, aligned: true }
+    const withTarget = replaceAccountIdInAuthContent(authContent, target)
+    if (isAccessTokenWorkspaceAligned(withTarget, target)) {
+      return { content: withTarget, aligned: true }
+    }
+    if (signal?.aborted) {
+      return { content: withTarget, aligned: false, cancelled: true, reason: '已取消' }
+    }
+    const codex = resolveCodexExecutable()
+    if (!codex) {
+      return { content: withTarget, aligned: false, reason: '未找到 codex CLI' }
+    }
+    const sourceWorkspace = extractAccessTokenWorkspaceId(authContent)
+    const seedAuth = sourceWorkspace ? replaceAccountIdInAuthContent(authContent, sourceWorkspace) : authContent
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-switch-ws-align-'))
+    let client: CodexRpcClient | null = null
+    const onAbort = () => {
+      client?.dispose()
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      writeAuthToHome(home, seedAuth)
+      client = new CodexRpcClient(codex, home, { proxyUrl: getProxyUrl() || null })
+      if (signal?.aborted) {
+        return { content: withTarget, aligned: false, cancelled: true, reason: '已取消' }
+      }
+      await client.start()
+      if (signal?.aborted) {
+        return { content: withTarget, aligned: false, cancelled: true, reason: '已取消' }
+      }
+      const listed = asRecord(await client.listAccountSessions(true))
+      if (signal?.aborted) {
+        return { content: withTarget, aligned: false, cancelled: true, reason: '已取消' }
+      }
+      const sessions = Array.isArray(listed?.sessions) ? listed.sessions : []
+      const activeSession = sessions.find((item) => asRecord(item)?.isActive === true) ?? sessions[0]
+      const sessionId =
+        stringFromMetadata(listed?.activeSessionId) ??
+        stringFromMetadata(asRecord(activeSession)?.sessionId)
+      if (!sessionId) {
+        return { content: withTarget, aligned: false, reason: '工作区凭证同步失败，请重登' }
+      }
+      const switched = asRecord(await client.switchAccountSession(sessionId, target, false))
+      if (signal?.aborted) {
+        return { content: withTarget, aligned: false, cancelled: true, reason: '已取消' }
+      }
+      if (typeof switched?.auth_url === 'string' && switched.auth_url.trim().length > 0) {
+        return { content: withTarget, aligned: false, reason: '该工作区需要重新登录' }
+      }
+      const nextContent = readAuthJsonFromHome(home)
+      if (!isAccessTokenWorkspaceAligned(nextContent, target)) {
+        return { content: withTarget, aligned: false, reason: '工作区凭证同步失败，请重登' }
+      }
+      return { content: nextContent, aligned: true }
+    } catch (e) {
+      if (signal?.aborted) {
+        return { content: withTarget, aligned: false, cancelled: true, reason: '已取消' }
+      }
+      const detail = compactErrorMessage(messageFromUnknown(e))
+      return { content: withTarget, aligned: false, reason: detail || '工作区凭证同步失败，请重登' }
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
+      client?.dispose()
+      try {
+        fs.rmSync(home, { recursive: true, force: true })
+      } catch {
+        void 0
+      }
+    }
+  }
+
+  async switchAccount(accountId: string, options?: { signal?: AbortSignal }): Promise<SwitchResult> {
+    const signal = options?.signal
+    if (signal?.aborted) {
+      return {
+        success: false,
+        cancelled: true,
+        activeAccountId: null,
+        backupPath: null,
+        warning: '已取消'
+      }
+    }
     const store = loadStore()
     const acc = store.accounts.find((a) => a.id === accountId)
     if (!acc) {
@@ -1851,6 +1964,39 @@ export class AccountService {
           if (fingerprintFromAuthContent(currentAuth) !== current.fingerprint) {
             this.persistRefreshedAuth(current, currentAuth, currentAuth, true)
           }
+        }
+      }
+      const originalPlain = plain
+      const targetWorkspaceId = acc.workspaceId ?? extractWorkspaceIdOnlyFromAuthContent(plain)
+      if (targetWorkspaceId && !isAccessTokenWorkspaceAligned(plain, targetWorkspaceId)) {
+        const aligned = await this.alignAuthContentToWorkspace(plain, targetWorkspaceId, signal)
+        if (aligned.cancelled || signal?.aborted) {
+          return {
+            success: false,
+            cancelled: true,
+            activeAccountId: null,
+            backupPath,
+            warning: '已取消'
+          }
+        }
+        if (!aligned.aligned) {
+          return {
+            success: false,
+            activeAccountId: null,
+            backupPath,
+            warning: aligned.reason ?? '工作区凭证同步失败，请重登'
+          }
+        }
+        plain = aligned.content
+        this.persistRefreshedAuth(acc, originalPlain, plain, false)
+      }
+      if (signal?.aborted) {
+        return {
+          success: false,
+          cancelled: true,
+          activeAccountId: null,
+          backupPath,
+          warning: '已取消'
         }
       }
       backupPath = backupLiveAuthIfExists(live)

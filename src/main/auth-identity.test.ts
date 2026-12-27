@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  extractAccessTokenWorkspaceId,
   extractAccountClaimsFromAuthContent,
   extractWorkspaceHeaderFromAuthContent,
   extractWorkspaceIdOnlyFromAuthContent,
   extractWorkspacesFromAccountsCheck,
+  isAccessTokenWorkspaceAligned,
   replaceAccountIdInAuthContent
 } from './auth-identity'
 
@@ -129,5 +131,31 @@ describe('auth-identity', () => {
     })
     const updated = JSON.parse(replaceAccountIdInAuthContent(source, 'ws-new'))
     expect(updated.tokens).toEqual({ access_token: 'a', refresh_token: 'r', account_id: 'ws-new' })
+  })
+
+  it('detects whether access_token JWT workspace aligns with tokens.account_id', () => {
+    const personalJwt = makeJwt({
+      'https://api.openai.com/auth': { chatgpt_plan_type: 'free', chatgpt_account_id: 'ws-personal' }
+    })
+    const teamJwt = makeJwt({
+      'https://api.openai.com/auth': { chatgpt_plan_type: 'team', chatgpt_account_id: 'ws-team' }
+    })
+    const mismatched = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: { access_token: personalJwt, account_id: 'ws-team' }
+    })
+    const aligned = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: { access_token: teamJwt, account_id: 'ws-team' }
+    })
+    const nonJwt = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: { access_token: 'opaque-token', account_id: 'ws-team' }
+    })
+
+    expect(extractAccessTokenWorkspaceId(mismatched)).toBe('ws-personal')
+    expect(isAccessTokenWorkspaceAligned(mismatched, 'ws-team')).toBe(false)
+    expect(isAccessTokenWorkspaceAligned(aligned, 'ws-team')).toBe(true)
+    expect(isAccessTokenWorkspaceAligned(nonJwt, 'ws-team')).toBe(true)
   })
 })

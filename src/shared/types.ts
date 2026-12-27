@@ -95,6 +95,9 @@ export interface SwitchResult {
   activeAccountId: string | null
   backupPath: string | null
   warning: string
+  cancelled?: boolean
+  throttled?: boolean
+  restart?: CodexRestartResult
 }
 
 export interface AccountsStoreFile {
@@ -180,6 +183,7 @@ export interface CodexStopResult {
   stopped: CodexProcessInfo[]
   /** 找不到或無法結束的 pid */
   remaining: number[]
+  cancelled?: boolean
 }
 
 export interface CodexLaunchResult {
@@ -190,6 +194,8 @@ export interface CodexLaunchResult {
   workDir: string
   pid: number | null
   message: string
+  cancelled?: boolean
+  throttled?: boolean
 }
 
 export interface CodexRestartResult extends CodexLaunchResult {

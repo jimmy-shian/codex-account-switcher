@@ -3,7 +3,16 @@ import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { AccountService } from './account-service'
-import type { AppPage, PathsSnapshot, ResetNotificationSettings, SavedAccount } from '@shared/types'
+import { CodexActionController } from './codex-action-controller'
+import type {
+  AppPage,
+  CodexLaunchResult,
+  CodexRestartResult,
+  PathsSnapshot,
+  ResetNotificationSettings,
+  SavedAccount,
+  SwitchResult
+} from '@shared/types'
 import {
   getCodexPathSnapshot,
   listCodexProcesses,
@@ -35,7 +44,7 @@ import { isThemeMode } from '@shared/theme'
 import { isQuotaViewMode } from '@shared/types'
 import { invalidateCodexExeCache } from './paths'
 import { createTray, destroyTray, isTrayAvailable, notifyHiddenToTray, resolveAppIcon } from './tray'
-import { buildAgentPrompt, runCliCommand } from './local-api'
+import { buildAgentPrompt, runCliCommand, type LocalApiAccountService } from './local-api'
 import { ResetNotifier } from './reset-notifier'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -46,6 +55,7 @@ if (process.platform === 'win32') {
 }
 
 const service = new AccountService()
+const codexActions = new CodexActionController()
 
 /** 縮到系統列後多久銷毀視窗進入休眠；期間內再開是瞬時的，超過後喚醒約需 1 秒 */
 const HIBERNATE_DELAY_MS = 10_000
@@ -90,33 +100,88 @@ function showTrayNotice(title: string, body: string): void {
   }
 }
 
+function performSwitchAccount(accountId: string, restartAfter: boolean): Promise<SwitchResult> {
+  return codexActions.runSwitch<SwitchResult>(
+    accountId,
+    async (signal) => {
+      const result = await service.switchAccount(accountId, { signal })
+      getAccountsListAndCache()
+      notifyAccountsUpdated()
+      if (!result.success || result.cancelled || signal.aborted) {
+        return { result: signal.aborted ? { ...result, success: false, cancelled: true, warning: '已取消' } : result }
+      }
+      if (!restartAfter) {
+        return { result }
+      }
+      const restart = await restartCodex(signal)
+      return {
+        result: { ...result, restart, cancelled: restart.cancelled },
+        launched: restart.launched
+      }
+    },
+    {
+      onDuplicate: () => ({
+        success: false,
+        throttled: true,
+        activeAccountId: cachedAccountsState.activeAccountId,
+        backupPath: null,
+        warning: '切换进行中'
+      }),
+      onCancelled: () => ({
+        success: false,
+        cancelled: true,
+        activeAccountId: cachedAccountsState.activeAccountId,
+        backupPath: null,
+        warning: '已取消'
+      })
+    }
+  )
+}
+
+function buildBlockedLaunch(message: string, flags: { cancelled?: boolean; throttled?: boolean }): CodexLaunchResult {
+  return {
+    launched: false,
+    via: null,
+    exePath: '',
+    workDir: '',
+    pid: null,
+    message,
+    ...flags
+  }
+}
+
+function buildBlockedRestart(message: string, flags: { cancelled?: boolean; throttled?: boolean }): CodexRestartResult {
+  return {
+    ...buildBlockedLaunch(message, flags),
+    stopped: [],
+    remaining: []
+  }
+}
+
 async function switchAccountFromTray(accountId: string): Promise<void> {
-  const now = Date.now()
-  if (traySwitching && now - traySwitchStartedAt < TRAY_SWITCH_STALE_MS) return
-  traySwitching = true
-  traySwitchStartedAt = now
   try {
-    const result = await service.switchAccount(accountId)
-    const list = getAccountsListAndCache()
-    notifyAccountsUpdated()
+    const result = await performSwitchAccount(accountId, true)
+    if (result.cancelled || result.throttled) {
+      if (result.throttled) showTrayNotice(mainText('切换中'), mainText(result.warning))
+      return
+    }
     if (!result.success) {
       showTrayNotice(mainText('切换失败'), mainText(result.warning))
       return
     }
+    const list = getAccountsListAndCache()
     const target = list.accounts.find((item) => item.id === accountId)
     const plan = target ? planBadgeText(target.lastQuotaSnapshot?.planType ?? target.planType) : ''
-    const restarted = await restartCodex()
-    const body = [target ? `${target.email} ${plan}`.trim() : '', restarted.launched ? '' : mainText(restarted.message)]
+    const restarted = result.restart
+    const body = [
+      target ? `${target.email} ${plan}`.trim() : '',
+      restarted && !restarted.launched ? mainText(restarted.message) : ''
+    ]
       .filter(Boolean)
       .join(' · ')
     showTrayNotice(mainText('已切换'), body)
   } catch (error) {
     showTrayNotice(mainText('切换失败'), error instanceof Error ? error.message : String(error))
-  } finally {
-    if (traySwitchStartedAt === now) {
-      traySwitching = false
-      traySwitchStartedAt = 0
-    }
   }
 }
 
@@ -439,8 +504,8 @@ function registerIpc(): void {
     return service.exportAuthJsonToDirectory(filePaths[0])
   })
 
-  ipcMain.handle('accounts:switch', async (_e, accountId: string) => {
-    const result = await service.switchAccount(accountId)
+  ipcMain.handle('accounts:switch', async (_e, accountId: string, options?: { restart?: boolean }) => {
+    const result = await performSwitchAccount(accountId, Boolean(options?.restart))
     const list = getAccountsListAndCache()
     return { ...result, ...list }
   })
@@ -582,12 +647,37 @@ function registerIpc(): void {
   ipcMain.handle('codex:listProcesses', () => listCodexProcesses())
 
   ipcMain.handle('codex:stop', async () => {
-    return stopCodexProcesses()
+    return codexActions.runStop(
+      (signal) => stopCodexProcesses(undefined, signal),
+      { onCancelled: () => ({ stopped: [], remaining: [], cancelled: true }) }
+    )
   })
 
-  ipcMain.handle('codex:start', () => startCodex())
+  ipcMain.handle('codex:start', async () => {
+    return codexActions.runStart(
+      async () => {
+        const result = startCodex()
+        return { result, launched: result.launched }
+      },
+      {
+        onBusy: () => buildBlockedLaunch('切换或重启进行中', { throttled: true }),
+        onThrottled: () => buildBlockedLaunch('请稍候再试', { throttled: true })
+      }
+    )
+  })
 
-  ipcMain.handle('codex:openWindow', () => openCodexWindow())
+  ipcMain.handle('codex:openWindow', async () => {
+    return codexActions.runOpenWindow(
+      async () => {
+        const result = await openCodexWindow()
+        return { result, activated: result.launched }
+      },
+      {
+        onBusy: () => buildBlockedLaunch('切换或重启进行中', { throttled: true }),
+        onThrottled: () => buildBlockedLaunch('请稍候再试', { throttled: true })
+      }
+    )
+  })
 
   ipcMain.handle('app:copyAgentPrompt', () => {
     const prompt = buildAgentPrompt(process.execPath)
@@ -596,7 +686,20 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('codex:restart', async () => {
-    return restartCodex()
+    return codexActions.runRestart(
+      async (signal) => {
+        const result = await restartCodex(signal)
+        return { result, launched: result.launched }
+      },
+      {
+        onCancelled: () => buildBlockedRestart('已取消', { cancelled: true }),
+        onThrottled: () => buildBlockedRestart('请稍候再试', { throttled: true })
+      }
+    )
+  })
+
+  ipcMain.handle('codex:cancelAction', () => {
+    return { cancelled: codexActions.cancel() }
   })
 }
 
@@ -604,7 +707,14 @@ function startApp(): void {
   app.whenReady()
     .then(async () => {
       if (isCliMode()) {
-        const { exitCode, output } = await runCliCommand(service, process.argv)
+        const cliService: LocalApiAccountService = {
+          listAccounts: () => service.listAccounts(),
+          switchAccount: (accountId) => service.switchAccount(accountId),
+          refreshOne: (accountId) => service.refreshOne(accountId),
+          refreshAll: () => service.refreshAll(),
+          restartCodex
+        }
+        const { exitCode, output } = await runCliCommand(cliService, process.argv)
         process.stdout.write(`${JSON.stringify(output, null, 2)}\n`)
         app.exit(exitCode)
         return true

@@ -26,7 +26,8 @@ contextBridge.exposeInMainWorld('codexSwitcher', {
   clearLoginSession: () => ipcRenderer.invoke('accounts:clearLoginSession'),
   importAuthJsonFile: () => ipcRenderer.invoke('accounts:importAuthJsonFile'),
   exportAuthJsonFile: () => ipcRenderer.invoke('accounts:exportAuthJsonFile'),
-  switchAccount: (accountId: string) => ipcRenderer.invoke('accounts:switch', accountId),
+  switchAccount: (accountId: string, options?: { restart?: boolean }) =>
+    ipcRenderer.invoke('accounts:switch', accountId, options),
   refreshOne: (accountId: string) => ipcRenderer.invoke('accounts:refreshOne', accountId),
   refreshAll: () => ipcRenderer.invoke('accounts:refreshAll'),
   warmupNeverRefreshed: () => ipcRenderer.invoke('accounts:warmupNeverRefreshed'),
@@ -58,5 +59,6 @@ contextBridge.exposeInMainWorld('codexSwitcher', {
   startCodex: () => ipcRenderer.invoke('codex:start'),
   openCodexWindow: () => ipcRenderer.invoke('codex:openWindow'),
   restartCodex: () => ipcRenderer.invoke('codex:restart'),
+  cancelCodexAction: () => ipcRenderer.invoke('codex:cancelAction'),
   copyAgentPrompt: () => ipcRenderer.invoke('app:copyAgentPrompt')
 })

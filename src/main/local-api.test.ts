@@ -53,7 +53,17 @@ function createFakeService(accounts: SavedAccount[], initialActiveId: string | n
       if (!hit) throw new Error('not found')
       return hit
     }),
-    refreshAll: vi.fn(async () => accounts)
+    refreshAll: vi.fn(async () => accounts),
+    restartCodex: vi.fn(async () => ({
+      launched: true,
+      via: 'appx' as const,
+      exePath: 'OpenAI.Codex!App',
+      workDir: 'C:\\',
+      pid: 1234,
+      message: 'restarted',
+      stopped: [],
+      remaining: []
+    }))
   }
 }
 
@@ -120,27 +130,35 @@ describe('local-api helpers', () => {
     expect(pickBestAccount(accounts, 'acc-3', true)?.id).toBe('acc-1')
   })
 
-  it('finds account by id, email, or nickname', () => {
-    const accounts = [makeAccount({ id: 'acc-1', email: 'User@Example.com', nickname: 'Work' })]
+  it('finds account by id, workspaceId, email, or nickname', () => {
+    const accounts = [
+      makeAccount({ id: 'acc-1', workspaceId: 'ws-alpha', email: 'User@Example.com', nickname: 'Work' })
+    ]
     expect(findAccountBySelector(accounts, { email: 'user@example.com' })?.id).toBe('acc-1')
     expect(findAccountBySelector(accounts, { nickname: 'work' })?.id).toBe('acc-1')
     expect(findAccountBySelector(accounts, { query: 'acc-1' })?.id).toBe('acc-1')
+    expect(findAccountBySelector(accounts, { query: 'ws-alpha' })?.id).toBe('acc-1')
   })
 
-  it('builds copyable agent prompt with quoted executable path and cli commands', () => {
+  it('builds copyable agent prompt with quoted executable path, powershell usage, and cli commands', () => {
     const prompt = buildAgentPrompt('C:\\Program Files\\CodexSwitcher\\CodexSwitcher.exe')
     expect(prompt).toContain('"C:\\Program Files\\CodexSwitcher\\CodexSwitcher.exe" --cli list')
+    expect(prompt).toContain('& "C:\\Program Files\\CodexSwitcher\\CodexSwitcher.exe" --cli list | Out-String')
     expect(prompt).toContain('--cli switch-best --refresh --exclude-current')
+    expect(prompt).toContain('--cli restart')
+    expect(prompt).toContain('workspaceName')
   })
 })
 
 describe('CLI command runner', () => {
-  it('handles list, switch, and switch-best commands', async () => {
+  it('handles list, switch, switch-best, restart, and ambiguous email selectors', async () => {
     const accounts = [
-      makeAccount({ id: 'acc-1', email: 'a@example.com' }),
+      makeAccount({ id: 'acc-1', email: 'a@example.com', workspaceId: 'ws-a1', workspaceName: 'Personal' }),
       makeAccount({
         id: 'acc-2',
         email: 'b@example.com',
+        workspaceId: 'ws-b1',
+        workspaceName: 'Team B',
         lastQuotaSnapshot: {
           limitId: 'codex',
           limitName: null,
@@ -150,19 +168,37 @@ describe('CLI command runner', () => {
           planType: 'plus',
           refreshedAt: '2026-01-01T00:00:00.000Z'
         }
+      }),
+      makeAccount({
+        id: 'acc-3',
+        email: 'a@example.com',
+        planType: 'team',
+        workspaceId: 'ws-a2',
+        workspaceName: 'Team A'
       })
     ]
     const service = createFakeService(accounts, 'acc-1')
 
     const listRes = await runCliCommand(service, ['app.exe', '--cli', 'list'])
     expect(listRes.exitCode).toBe(0)
+    expect((listRes.output as { accounts: Array<{ workspaceName: string | null }> }).accounts[2].workspaceName).toBe('Team A')
 
-    const switchBestRes = await runCliCommand(service, ['app.exe', '--cli', 'switch-best'])
+    const switchBestRes = await runCliCommand(service, ['app.exe', '--cli', 'switch-best', '--restart'])
     expect(switchBestRes.exitCode).toBe(0)
-    expect((switchBestRes.output as { account: { id: string } }).account.id).toBe('acc-2')
+    expect((switchBestRes.output as { account: { id: string }; restart?: { launched: boolean } }).account.id).toBe('acc-2')
+    expect((switchBestRes.output as { restart?: { launched: boolean } }).restart?.launched).toBe(true)
 
-    const switchRes = await runCliCommand(service, ['app.exe', '--cli', 'switch', 'a@example.com'])
-    expect(switchRes.exitCode).toBe(0)
-    expect((switchRes.output as { account: { id: string } }).account.id).toBe('acc-1')
+    const ambiguousRes = await runCliCommand(service, ['app.exe', '--cli', 'switch', 'a@example.com'])
+    expect(ambiguousRes.exitCode).toBe(1)
+    expect((ambiguousRes.output as { ok: boolean; matches: unknown[] }).ok).toBe(false)
+    expect((ambiguousRes.output as { matches: unknown[] }).matches).toHaveLength(2)
+
+    const switchByWsRes = await runCliCommand(service, ['app.exe', '--cli', 'switch', 'ws-a2'])
+    expect(switchByWsRes.exitCode).toBe(0)
+    expect((switchByWsRes.output as { account: { id: string } }).account.id).toBe('acc-3')
+
+    const restartRes = await runCliCommand(service, ['app.exe', '--cli', 'restart'])
+    expect(restartRes.exitCode).toBe(0)
+    expect((restartRes.output as { ok: boolean }).ok).toBe(true)
   })
 })

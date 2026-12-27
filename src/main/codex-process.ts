@@ -19,6 +19,7 @@ import {
   getCodexWorkDirOverride
 } from './settings'
 import { resolveCodexAppxPackageId, resolveCodexExecutable } from './paths'
+import { abortableDelay } from './codex-action-controller'
 
 /** 執行中與 codex 相關的程序名，包含官方桌面版主程式與背景程序 */
 const CODEX_PROCESS_NAMES = new Set([
@@ -195,30 +196,36 @@ function sleep(ms: number): Promise<void> {
  * 3. 關鍵輪詢確認（Wait-until-dead）：循環等待直到所有進程徹底退出，避免過早判定完成。
  * 4. 退出後留給作業系統 500ms 冷卻緩衝期，確保 AppX 生命週期與 SingleInstance 互斥鎖完全釋放。
  */
-export async function stopCodexProcesses(graceMs = getCodexStopGraceMs()): Promise<CodexStopResult> {
+export async function stopCodexProcesses(
+  graceMs = getCodexStopGraceMs(),
+  signal?: AbortSignal
+): Promise<CodexStopResult> {
+  if (signal?.aborted) return { stopped: [], remaining: [], cancelled: true }
   const before = await listCodexProcesses()
+  if (signal?.aborted) return { stopped: [], remaining: [], cancelled: true }
   if (before.length === 0) return { stopped: [], remaining: [] }
 
   invalidateListCache()
 
   const waitLimit = Math.max(0, Math.min(10000, graceMs))
   if (waitLimit > 0) {
-    // 溫和關閉請求
     await Promise.all(
       before.map((p) => runCommandAsync('taskkill.exe', ['/PID', String(p.pid), '/T'], 3000))
     )
 
-    // 每 150ms 檢查一次，若進程已提前優雅退出則不乾等滿 graceMs
     const graceStart = Date.now()
     while (Date.now() - graceStart < waitLimit) {
-      await sleep(150)
+      if (!(await abortableDelay(150, signal))) {
+        return { stopped: [], remaining: [], cancelled: true }
+      }
       if (before.every((p) => !isProcessAlive(p.pid))) {
         break
       }
     }
   }
 
-  // 檢查是否仍有存活的進程
+  if (signal?.aborted) return { stopped: [], remaining: [], cancelled: true }
+
   const stillAlive = before.filter((p) => isProcessAlive(p.pid))
   if (stillAlive.length > 0 || waitLimit === 0) {
     if (stillAlive.length > 0) {
@@ -226,7 +233,7 @@ export async function stopCodexProcesses(graceMs = getCodexStopGraceMs()): Promi
         stillAlive.map((p) => runCommandAsync('taskkill.exe', ['/F', '/PID', String(p.pid), '/T'], 4000))
       )
     }
-    // 確保相關映像檔全部強制關閉
+    if (signal?.aborted) return { stopped: [], remaining: [], cancelled: true }
     await Promise.all([
       runCommandAsync('taskkill.exe', ['/F', '/IM', 'ChatGPT.exe', '/T'], 4000),
       runCommandAsync('taskkill.exe', ['/F', '/IM', 'codex.exe', '/T'], 4000),
@@ -234,19 +241,17 @@ export async function stopCodexProcesses(graceMs = getCodexStopGraceMs()): Promi
     ])
   }
 
-  // 關鍵步驟：輪詢等待所有進程真正徹底消亡（最多等待 6 秒）
   const pollDeadline = Date.now() + 6000
   let retryKillSent = false
   while (Date.now() < pollDeadline) {
+    if (signal?.aborted) return { stopped: [], remaining: [], cancelled: true }
     const hasAlivePid = before.some((p) => isProcessAlive(p.pid))
     if (!hasAlivePid) {
-      // 雙重確認：以 tasklist 檢查是否已無任何相關映像檔殘留
       const rawRemaining = await listViaTasklistAsync()
       if (rawRemaining.length === 0) {
         break
       }
     }
-    // 若超過 2.5 秒仍有殘留，補送一次強制終止指令
     if (!retryKillSent && Date.now() - (pollDeadline - 6000) > 2500) {
       retryKillSent = true
       await Promise.all([
@@ -254,11 +259,14 @@ export async function stopCodexProcesses(graceMs = getCodexStopGraceMs()): Promi
         runCommandAsync('taskkill.exe', ['/F', '/IM', 'codex.exe', '/T'], 4000)
       ])
     }
-    await sleep(200)
+    if (!(await abortableDelay(200, signal))) {
+      return { stopped: [], remaining: [], cancelled: true }
+    }
   }
 
-  // 冷卻緩衝期：確認進程退出後額外等待 500ms，讓 Windows 釋放 AppX 註冊與 SingleInstance Mutex
-  await sleep(500)
+  if (!(await abortableDelay(500, signal))) {
+    return { stopped: [], remaining: [], cancelled: true }
+  }
   invalidateListCache()
 
   const stopped: CodexProcessInfo[] = []
@@ -379,10 +387,37 @@ export function launchCodex(): CodexLaunchResult {
 }
 
 /** 一鍵關閉再啟動 codex，讓切換帳號後能在同一介面繼續用 */
-export async function restartCodex(): Promise<CodexRestartResult> {
-  const { stopped, remaining } = await stopCodexProcesses()
+export async function restartCodex(signal?: AbortSignal): Promise<CodexRestartResult> {
+  if (signal?.aborted) {
+    return {
+      launched: false,
+      cancelled: true,
+      via: null,
+      exePath: '',
+      workDir: '',
+      pid: null,
+      message: '已取消',
+      stopped: [],
+      remaining: []
+    }
+  }
 
-  // 若仍有殘留進程無法終止，避免盲目重啟造成衝突
+  const { stopped, remaining, cancelled } = await stopCodexProcesses(getCodexStopGraceMs(), signal)
+
+  if (cancelled || signal?.aborted) {
+    return {
+      launched: false,
+      cancelled: true,
+      via: null,
+      exePath: '',
+      workDir: '',
+      pid: null,
+      message: '已取消',
+      stopped,
+      remaining
+    }
+  }
+
   if (remaining.length > 0) {
     return {
       launched: false,
@@ -396,16 +431,28 @@ export async function restartCodex(): Promise<CodexRestartResult> {
     }
   }
 
-  // 確保關閉後快取已失效
   invalidateListCache()
+
+  if (signal?.aborted) {
+    return {
+      launched: false,
+      cancelled: true,
+      via: null,
+      exePath: '',
+      workDir: '',
+      pid: null,
+      message: '已取消',
+      stopped,
+      remaining
+    }
+  }
 
   const launched = launchCodex()
   if (!launched.launched) {
     return { ...launched, stopped, remaining }
   }
 
-  // 啟動指令已送出，稍候 600ms 刷新快取，讓前端能及時獲得最新進程狀態
-  await sleep(600)
+  await abortableDelay(600, signal)
   invalidateListCache()
 
   return {
@@ -426,68 +473,86 @@ export function startCodex(): CodexLaunchResult {
  * 1. 若目前有官方桌面版應用 (AppX)，直接透過 shell:AppsFolder 呼叫/喚醒（Windows 會將執行中視窗帶至最前台；若未執行則啟動）。
  * 2. 若為自訂 CLI 或其他執行檔，且已在執行中，嘗試透過 AppActivate 將視窗切至前台；若尚未執行則啟動。
  */
-export async function openCodexWindow(): Promise<CodexLaunchResult> {
-  const override = getCodexExePathOverride()
-  const appxId = !override ? resolveCodexAppxPackageId() : null
+export interface OpenCodexWindowDeps {
+  getOverride?: () => string
+  resolveAppxId?: () => string | null
+  listRunning?: () => Promise<CodexProcessInfo[]>
+  focusWindowByPids?: (pids: number[], allowTitleFallback?: boolean) => Promise<boolean>
+  launch?: () => CodexLaunchResult
+}
+
+async function tryFocusWindowByPids(pids: number[], allowTitleFallback = false): Promise<boolean> {
+  const safePids = pids.filter((id) => Number.isInteger(id) && id > 0)
+  if (safePids.length === 0) return false
+  const pidList = safePids.join(',')
+  const parts = [
+    `$pids = @(${pidList})`,
+    '$target = Get-Process -Id $pids -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1',
+    'if ($target) {',
+    "  Add-Type -Namespace Win32Focus -Name Native -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd);'",
+    '  $h = $target.MainWindowHandle',
+    '  if ([Win32Focus.Native]::IsIconic($h)) { [void][Win32Focus.Native]::ShowWindowAsync($h, 9) }',
+    '  [void][Win32Focus.Native]::SetForegroundWindow($h)',
+    '  $w = New-Object -ComObject WScript.Shell',
+    '  [void]$w.AppActivate($target.Id)',
+    "  Write-Output 'FOCUSED'",
+    '}'
+  ]
+  if (allowTitleFallback) {
+    parts.push(
+      "else { $w = New-Object -ComObject WScript.Shell; if ($w.AppActivate('Codex') -or $w.AppActivate('ChatGPT')) { Write-Output 'FOCUSED' } }"
+    )
+  }
+  const result = await runCommandAsync(
+    'powershell.exe',
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', parts.join('; ')],
+    5000
+  )
+  return result.ok && result.stdout.includes('FOCUSED')
+}
+
+export async function openCodexWindow(deps: OpenCodexWindowDeps = {}): Promise<CodexLaunchResult> {
+  const override = (deps.getOverride ?? getCodexExePathOverride)()
+  const appxId = !override ? (deps.resolveAppxId ?? resolveCodexAppxPackageId)() : null
+  const listRunning = deps.listRunning ?? listCodexProcessesUncached
+  const focusWindowByPids = deps.focusWindowByPids ?? tryFocusWindowByPids
+  const launch = deps.launch ?? launchCodex
 
   if (appxId) {
-    const pid = spawnDetached('cmd.exe', ['/c', 'start', '', `shell:AppsFolder\\${appxId}`], process.cwd())
-    try {
-      execFileAsync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-Command',
-          "$w = New-Object -ComObject WScript.Shell; $w.AppActivate('ChatGPT'); $w.AppActivate('Codex')"
-        ],
-        { timeout: 3000 }
-      ).catch(() => {})
-    } catch {
-      /* ignore */
+    const running = await listRunning()
+    const desktopPids = running
+      .filter((p) => p.name.toLowerCase() === 'chatgpt.exe')
+      .map((p) => p.pid)
+    if (desktopPids.length > 0 && (await focusWindowByPids(desktopPids, false))) {
+      return {
+        launched: true,
+        via: 'appx',
+        exePath: appxId,
+        workDir: process.cwd(),
+        pid: desktopPids[0],
+        message: '已呼叫 GPT 窗口'
+      }
     }
-
-    return {
-      launched: pid != null,
-      via: 'appx',
-      exePath: appxId,
-      workDir: process.cwd(),
-      pid,
-      message: '已呼叫 GPT 窗口（切换至前台）'
-    }
+    return launch()
   }
 
-  const running = await listCodexProcesses()
+  const running = await listRunning()
   if (running.length > 0) {
-    try {
-      const pids = running.map((p) => p.pid).join(',')
-      await execFileAsync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-Command',
-          `$w = New-Object -ComObject WScript.Shell; $w.AppActivate('Codex'); $w.AppActivate('ChatGPT'); foreach ($p in @(${pids})) { $w.AppActivate($p) }`
-        ],
-        { timeout: 3000 }
-      )
-    } catch {
-      /* ignore */
-    }
-
+    await focusWindowByPids(
+      running.map((p) => p.pid),
+      true
+    )
     return {
       launched: true,
       via: null,
       exePath: override || '',
       workDir: getCodexWorkDir(),
       pid: running[0].pid,
-      message: '已呼叫 GPT 窗口（切换至前台）'
+      message: '已呼叫 GPT 窗口'
     }
   }
 
-  return launchCodex()
+  return launch()
 }
 
 /** 一次回傳自訂值與自動偵測結果，讓 UI 直接顯示目前實際使用的路徑 */

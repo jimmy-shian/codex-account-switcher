@@ -1818,3 +1818,7 @@ td:nth-child(6) {
   z-index: 100;
   pointer-events: none;
 }
+
+.global-refreshing-float.is-interactive {
+  pointer-events: auto;
+}

@@ -64,7 +64,7 @@ declare global {
       clearLoginSession: () => Promise<void>
       importAuthJsonFile: () => Promise<ImportAuthJsonResponse>
       exportAuthJsonFile: () => Promise<ExportAuthJsonSummary>
-      switchAccount: (accountId: string) => Promise<SwitchResponse>
+      switchAccount: (accountId: string, options?: { restart?: boolean }) => Promise<SwitchResponse>
       refreshOne: (accountId: string) => Promise<ListResult>
       refreshAll: () => Promise<ListResult>
       warmupNeverRefreshed: () => Promise<WarmupResult>
@@ -94,6 +94,7 @@ declare global {
       startCodex: () => Promise<CodexLaunchResult>
       openCodexWindow: () => Promise<CodexLaunchResult>
       restartCodex: () => Promise<CodexRestartResult>
+      cancelCodexAction: () => Promise<{ cancelled: boolean }>
       copyAgentPrompt: () => Promise<string>
     }
   }

@@ -1,4 +1,4 @@
-import type { SavedAccount, SwitchResult } from '@shared/types'
+import type { CodexRestartResult, SavedAccount, SwitchResult } from '@shared/types'
 
 export interface LocalApiAccountService {
   listAccounts(): {
@@ -9,6 +9,7 @@ export interface LocalApiAccountService {
   switchAccount(accountId: string): Promise<SwitchResult>
   refreshOne(accountId: string): Promise<SavedAccount>
   refreshAll(): Promise<SavedAccount[]>
+  restartCodex?: () => Promise<CodexRestartResult>
 }
 
 export interface LocalApiAccountView {
@@ -17,6 +18,7 @@ export interface LocalApiAccountView {
   nickname: string
   planType: string | null
   workspaceId?: string | null
+  workspaceName?: string | null
   status: SavedAccount['status']
   isActive: boolean
   lastRefreshedAt: string | null
@@ -43,6 +45,7 @@ export function toAccountView(account: SavedAccount, activeAccountId: string | n
     nickname: account.nickname,
     planType: account.planType,
     workspaceId: account.workspaceId ?? null,
+    workspaceName: account.workspaceName ?? null,
     status: account.status,
     isActive: account.id === activeAccountId,
     lastRefreshedAt: account.lastRefreshedAt,
@@ -53,11 +56,16 @@ export function toAccountView(account: SavedAccount, activeAccountId: string | n
 
 export function findAccountBySelector(
   accounts: SavedAccount[],
-  selector: { accountId?: string; email?: string; nickname?: string; query?: string }
+  selector: { accountId?: string; workspaceId?: string; email?: string; nickname?: string; query?: string }
 ): SavedAccount | undefined {
   const id = selector.accountId?.trim()
   if (id) {
     const hit = accounts.find((a) => a.id === id)
+    if (hit) return hit
+  }
+  const workspaceId = selector.workspaceId?.trim().toLowerCase()
+  if (workspaceId) {
+    const hit = accounts.find((a) => (a.workspaceId ?? '').toLowerCase() === workspaceId)
     if (hit) return hit
   }
   const email = selector.email?.trim().toLowerCase()
@@ -75,11 +83,32 @@ export function findAccountBySelector(
     const lower = query.toLowerCase()
     return (
       accounts.find((a) => a.id === query) ??
+      accounts.find((a) => (a.workspaceId ?? '').toLowerCase() === lower) ??
       accounts.find((a) => a.email.toLowerCase() === lower) ??
       accounts.find((a) => a.nickname.toLowerCase() === lower)
     )
   }
   return undefined
+}
+
+function resolveUniqueSwitchTarget(
+  accounts: SavedAccount[],
+  query: string
+): { target: SavedAccount | null; ambiguous: SavedAccount[] } {
+  const trimmed = query.trim()
+  const lower = trimmed.toLowerCase()
+  const byId = accounts.find((a) => a.id === trimmed)
+  if (byId) return { target: byId, ambiguous: [] }
+  const byWorkspace = accounts.filter((a) => (a.workspaceId ?? '').toLowerCase() === lower)
+  if (byWorkspace.length === 1) return { target: byWorkspace[0], ambiguous: [] }
+  if (byWorkspace.length > 1) return { target: null, ambiguous: byWorkspace }
+  const byEmail = accounts.filter((a) => a.email.toLowerCase() === lower)
+  if (byEmail.length === 1) return { target: byEmail[0], ambiguous: [] }
+  if (byEmail.length > 1) return { target: null, ambiguous: byEmail }
+  const byNickname = accounts.filter((a) => a.nickname.toLowerCase() === lower)
+  if (byNickname.length === 1) return { target: byNickname[0], ambiguous: [] }
+  if (byNickname.length > 1) return { target: null, ambiguous: byNickname }
+  return { target: null, ambiguous: [] }
 }
 
 export function pickBestAccount(
@@ -114,22 +143,41 @@ export function pickBestAccount(
 export function buildAgentPrompt(exePath: string): string {
   const quotedExe = `"${exePath}"`
   return [
-    '你可以直接透過以下無視窗 CLI 指令管理本機 Codex / GPT 帳號與額度，所有指令皆輸出 JSON 並直接結束，不需開啟視窗或背景服務：',
+    '本機已安裝 Codex 帳號切換器，請直接透過無視窗 CLI 指令管理與切換 Codex / GPT 帳號。所有指令皆輸出純 JSON 並直接結束，不需開啟視窗。',
     '',
-    `1. 列出所有帳號與剩餘額度：`,
+    '【執行方式（Windows 必看）】',
+    `- PowerShell 必須加 & 與 | Out-String 以確保同步取回 JSON：& ${quotedExe} --cli list | Out-String`,
+    `- CMD / Bash 直接執行：${quotedExe} --cli list`,
+    '',
+    '【可用指令】',
+    '1. 列出全部帳號、方案、Workspace 與剩餘額度：',
     `${quotedExe} --cli list`,
     '',
-    `2. 查看目前使用中帳號：`,
+    '2. 查看目前啟用中帳號（對應 ~/.codex/auth.json）：',
     `${quotedExe} --cli live`,
     '',
-    `3. 刷新全部帳號額度（可選填 accountId 刷新單一帳號）：`,
+    '3. 重新整理額度（省略參數刷新全部，或指定 accountId 刷新單一帳號）：',
     `${quotedExe} --cli refresh`,
+    `${quotedExe} --cli refresh <accountId>`,
     '',
-    `4. 切換至指定帳號（可用 accountId、email 或 nickname）：`,
-    `${quotedExe} --cli switch <accountId|email|nickname>`,
+    '4. 切換至指定帳號（優先用 id 或 workspaceId，避免同信箱多 Workspace 衝突；可選 --restart 重啟 Codex）：',
+    `${quotedExe} --cli switch <accountId|workspaceId|email|nickname> [--restart]`,
     '',
-    `5. 自動切換至剩餘額度最高的可用帳號（可加 --refresh 先刷新、--exclude-current 排除目前帳號）：`,
-    `${quotedExe} --cli switch-best --refresh --exclude-current`
+    '5. 自動切換至剩餘額度最高的可用帳號（無縫切號首選；可加 --refresh 先刷新、--exclude-current 排除目前帳號、--restart 重啟 Codex）：',
+    `${quotedExe} --cli switch-best --refresh --exclude-current`,
+    '',
+    '6. 單獨重啟 Codex：',
+    `${quotedExe} --cli restart`,
+    '',
+    '【回傳格式與欄位】',
+    '- 頂層皆含 ok (boolean)；失敗時讀取 error、result.warning 或 matches。',
+    '- 帳號物件欄位：id、email、nickname、planType、workspaceId、workspaceName、status（僅 ok 可用；unauthorized / snapshot_corrupt 需使用者於介面重登）、isActive、remainingPercent（5h/7d 取最低剩餘百分比）、lastQuotaSnapshot。',
+    '',
+    '【AI 無縫切換流程】',
+    '1. 遇到額度耗盡、限流或需切到最高額度帳號時，直接執行 --cli switch-best --refresh --exclude-current。',
+    '2. 若使用者指定特定信箱、方案或 Workspace，先執行 --cli list 取得唯一 id，再執行 --cli switch <id>。',
+    '3. 切換會自動寫入 ~/.codex/auth.json 並對齊 Workspace 憑證：新啟動的 Codex CLI 指令會直接生效；若你是外部 Agent 且需立即套用至執行中的 Codex 桌面版，才加上 --restart。若你正於 Codex 桌面版內部執行，切勿加 --restart 以免中斷自身工作階段。',
+    '4. 執行後驗證 ok === true，再向使用者回報切換後的 email、planType、workspaceName 與 remainingPercent；若 ok === false，直接回報失敗原因，不要重複盲試。'
   ].join('\n')
 }
 
@@ -195,22 +243,36 @@ export async function runCliCommand(
   }
 
   if (command === 'switch') {
-    const query = args[1]
+    const query = args.slice(1).find((arg) => !arg.startsWith('--'))
+    const shouldRestart = args.includes('--restart')
     if (!query) {
-      return { exitCode: 1, output: { ok: false, error: 'Usage: --cli switch <accountId|email|nickname>' } }
+      return { exitCode: 1, output: { ok: false, error: 'Usage: --cli switch <accountId|workspaceId|email|nickname> [--restart]' } }
     }
     const state = service.listAccounts()
-    const target = findAccountBySelector(state.accounts, { query })
+    const { target, ambiguous } = resolveUniqueSwitchTarget(state.accounts, query)
+    if (ambiguous.length > 0) {
+      return {
+        exitCode: 1,
+        output: {
+          ok: false,
+          error: 'Multiple accounts match selector; specify account id or workspaceId',
+          matches: ambiguous.map((a) => toAccountView(a, state.activeAccountId))
+        }
+      }
+    }
     if (!target) {
       return { exitCode: 1, output: { ok: false, error: 'Account not found' } }
     }
     const result = await service.switchAccount(target.id)
     const after = service.listAccounts()
+    const restarted = result.success && shouldRestart && service.restartCodex ? await service.restartCodex() : undefined
+    const ok = result.success && (restarted ? restarted.launched : true)
     return {
-      exitCode: result.success ? 0 : 1,
+      exitCode: ok ? 0 : 1,
       output: {
-        ok: result.success,
+        ok,
         result,
+        ...(restarted ? { restart: restarted } : {}),
         account: toAccountView(target, after.activeAccountId)
       }
     }
@@ -219,6 +281,7 @@ export async function runCliCommand(
   if (command === 'switch-best') {
     const shouldRefresh = args.includes('--refresh')
     const excludeCurrent = args.includes('--exclude-current')
+    const shouldRestart = args.includes('--restart')
     if (shouldRefresh) {
       await service.refreshAll()
     }
@@ -229,12 +292,29 @@ export async function runCliCommand(
     }
     const result = await service.switchAccount(best.id)
     const after = service.listAccounts()
+    const restarted = result.success && shouldRestart && service.restartCodex ? await service.restartCodex() : undefined
+    const ok = result.success && (restarted ? restarted.launched : true)
     return {
-      exitCode: result.success ? 0 : 1,
+      exitCode: ok ? 0 : 1,
       output: {
-        ok: result.success,
+        ok,
         result,
+        ...(restarted ? { restart: restarted } : {}),
         account: toAccountView(best, after.activeAccountId)
+      }
+    }
+  }
+
+  if (command === 'restart') {
+    if (!service.restartCodex) {
+      return { exitCode: 1, output: { ok: false, error: 'Restart is unavailable' } }
+    }
+    const restart = await service.restartCodex()
+    return {
+      exitCode: restart.launched ? 0 : 1,
+      output: {
+        ok: restart.launched,
+        restart
       }
     }
   }
@@ -244,7 +324,14 @@ export async function runCliCommand(
     output: {
       ok: false,
       error: `Unknown command: ${command}`,
-      commands: ['list', 'live', 'refresh [accountId]', 'switch <id|email|nickname>', 'switch-best [--refresh] [--exclude-current]']
+      commands: [
+        'list',
+        'live',
+        'refresh [accountId]',
+        'switch <id|workspaceId|email|nickname> [--restart]',
+        'switch-best [--refresh] [--exclude-current] [--restart]',
+        'restart'
+      ]
     }
   }
 }

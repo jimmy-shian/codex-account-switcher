@@ -53,7 +53,9 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [quotaViewMode, setQuotaViewMode] = useState<QuotaViewMode>('both')
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
+  const [switchingCount, setSwitchingCount] = useState(0)
   const loginPendingRef = useRef(false)
+  const switchOpSeqRef = useRef(0)
 
   const t = useTranslate(locale)
   const { toasts, showToast, showError } = useToast()
@@ -407,23 +409,38 @@ export default function App() {
 
   const onSwitch = useCallback(
     async (id: string) => {
+      const seq = ++switchOpSeqRef.current
+      setSwitchingCount((n) => n + 1)
       try {
-        const r = await window.codexSwitcher.switchAccount(id)
+        const r = await window.codexSwitcher.switchAccount(id, { restart: true })
         applyListState(r)
+        if (r.cancelled) {
+          if (seq === switchOpSeqRef.current) showToast(t('已取消'))
+          return
+        }
+        if (r.throttled) {
+          showToast(t(r.warning))
+          return
+        }
         if (!r.success) throw new Error(r.warning)
-        showToast(`${t('已切换。')}${t(r.warning)}`)
-        // 切换账号后触发一鍵重啟 Codex，让新账号生效
-        try {
-          showToast(t((await paths.restart()).message))
-        } catch (e) {
-          showError(e)
+        void paths.refreshRunning()
+        if (r.restart) {
+          showToast(t(r.restart.message))
+        } else {
+          showToast(t('已切换'))
         }
       } catch (e) {
-        showError(e)
+        if (seq === switchOpSeqRef.current) showError(e)
+      } finally {
+        setSwitchingCount((n) => Math.max(0, n - 1))
       }
     },
-    [applyListState, paths.restart, showError, showToast, t]
+    [applyListState, paths.refreshRunning, showError, showToast, t]
   )
+
+  const onCancelCodexAction = useCallback(() => {
+    void window.codexSwitcher.cancelCodexAction()
+  }, [])
 
   const onRefreshRow = useCallback(
     async (id: string) => {
@@ -561,6 +578,7 @@ export default function App() {
         onChangeFilter={setQuotaFilter}
         onOpenSettings={() => setSettingsOpen(true)}
         onAdd={() => openLoginModal()}
+        onRefreshAll={() => void onRefreshAll()}
         onImportLive={() => void onImportLive()}
         onWarmup={() => setWarmupConfirm({ mode: 'batch' })}
         onCopyAgentPrompt={() => {
@@ -598,11 +616,9 @@ export default function App() {
             activeId={activeId}
             locale={locale}
             nowSec={nowSec}
-            busy={quota.ui.mode !== 'idle'}
             t={t}
             onSwitch={onSwitchCb}
             onOpenCodexWindow={onOpenCodexWindowCb}
-            onRefreshAll={() => void onRefreshAll()}
             onCopyEmail={onCopyEmail}
           />
         ) : filtered.length === 0 ? (
@@ -632,13 +648,19 @@ export default function App() {
         )}
       </div>
 
-      {quota.ui.mode !== 'idle' && (
+      {switchingCount > 0 ? (
+        <RefreshIndicator
+          text={t('切换中...')}
+          onCancel={onCancelCodexAction}
+          cancelLabel={t('取消')}
+        />
+      ) : quota.ui.mode !== 'idle' ? (
         <RefreshIndicator
           text={
             quota.ui.mode === 'warmup' || quota.ui.mode === 'rowWarmup' ? t('预热中...') : t('额度刷新中...')
           }
         />
-      )}
+      ) : null}
       {toasts.length > 0 ? <ToastStack toasts={toasts} /> : null}
 
       {warmupConfirm ? (
