@@ -34,7 +34,7 @@ export function LiveBanner({
 }
 
 export function LoginWaitHint({ onCancel, t }: { onCancel: () => void; t: TFn }) {
-  const hint = t('请在登录窗口完成验证。')
+  const hint = t('等待登录')
   return (
     <div className="path-hint login-wait-hint">
       {hint}

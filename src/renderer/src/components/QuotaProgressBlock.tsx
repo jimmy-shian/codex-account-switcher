@@ -26,7 +26,7 @@ export const QuotaProgressBlock = memo(function QuotaProgressBlock({
   const mode: QuotaViewMode = viewMode ?? 'both'
   const percentText = q.provided ? (q.remaining == null ? '--' : `${q.remaining}%`) : t('未提供')
   const width = q.provided && q.remaining != null ? Math.max(0, Math.min(100, q.remaining)) : 0
-  const resetText = q.provided ? t('重置：') + formatReset(q.resetsAt) : t('重置：未提供')
+  const resetText = q.provided ? t('重置：') + formatReset(q.resetsAt) : t('未提供')
   const trackCls = tone === 'green' ? 'quota-track quota-track-green' : 'quota-track quota-track-blue'
   const fillCls = tone === 'green' ? 'quota-fill quota-fill-green' : 'quota-fill quota-fill-blue'
 

@@ -62,7 +62,7 @@ function isLongWindow(w: QuotaWindow | null | undefined): boolean {
   return mins >= 24 * 60
 }
 
-function isFreePlanType(planType: string | null | undefined): boolean {
+export function isFreePlanType(planType: string | null | undefined): boolean {
   const t = String(planType ?? '')
     .trim()
     .toLowerCase()

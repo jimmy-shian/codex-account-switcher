@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { UI_LOCALE_LABELS, UI_LOCALES, type UiLocale } from '@shared/i18n'
 import { AVAILABLE_RESET_NOTIFY_THRESHOLDS, formatThresholdLabel } from '@shared/reset-notify'
 import { THEME_MODES, themeModeLabel, type ThemeMode } from '@shared/theme'
-import type { ResetNotificationSettings } from '@shared/types'
+import type { AutoSwitchSettings, ResetNotificationSettings } from '@shared/types'
 import type { TFn } from '../types'
 import { AnimatedSelect, type AnimatedSelectOption } from './AnimatedSelect'
 import './settings-panel.css'
@@ -10,12 +10,12 @@ import './settings-panel.css'
 export function SettingsPanel({
   open,
   themeMode,
-  systemDark,
-  resolved,
   locale,
   proxyUrl,
   proxySaving,
   resetNotify,
+  autoSwitch,
+  autoWarmupEnabled,
   hasAccounts,
   t,
   onClose,
@@ -24,17 +24,19 @@ export function SettingsPanel({
   onChangeProxy,
   onSaveProxy,
   onChangeResetNotify,
+  onChangeAutoSwitch,
+  onChangeAutoWarmup,
   onImportAuthJson,
   onExportAuthJson
 }: {
   open: boolean
   themeMode: ThemeMode
-  systemDark: boolean
-  resolved: 'light' | 'dark'
   locale: UiLocale
   proxyUrl: string
   proxySaving: boolean
   resetNotify: ResetNotificationSettings
+  autoSwitch: AutoSwitchSettings
+  autoWarmupEnabled: boolean
   hasAccounts: boolean
   t: TFn
   onClose: () => void
@@ -43,6 +45,8 @@ export function SettingsPanel({
   onChangeProxy: (value: string) => void
   onSaveProxy: () => void
   onChangeResetNotify: (patch: Partial<ResetNotificationSettings>) => void
+  onChangeAutoSwitch: (patch: Partial<AutoSwitchSettings>) => void
+  onChangeAutoWarmup: (enabled: boolean) => void
   onImportAuthJson: () => void
   onExportAuthJson: () => void
 }) {
@@ -98,16 +102,13 @@ export function SettingsPanel({
               </label>
             ))}
           </div>
-          <div className="settings-hint">
-            {t('目前系统为')} {systemDark ? t('深色') : t('浅色')}，{t('实际显示')} {resolved === 'dark' ? t('深色') : t('浅色')}
-          </div>
         </div>
 
         <div className="settings-section">
-          <div className="settings-section-title">{t('界面语言')}</div>
+          <div className="settings-section-title">{t('语言')}</div>
           <AnimatedSelect
             className="animated-select-settings-locale"
-            ariaLabel={t('界面语言')}
+            ariaLabel={t('语言')}
             value={locale}
             options={localeOptions}
             onChange={onChangeLocale}
@@ -121,18 +122,47 @@ export function SettingsPanel({
               className="proxy-input settings-proxy-input"
               type="text"
               value={proxyUrl}
-              placeholder={t('Proxy（留空＝直连）')}
-              aria-label={t('Proxy 地址')}
+              placeholder={t('直连留空')}
+              aria-label="Proxy"
               onChange={(e) => onChangeProxy(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') onSaveProxy()
               }}
             />
-            <button type="button" className="btn btn-sm btn-toolbar" disabled={proxySaving} onClick={onSaveProxy}>
-              {proxySaving ? t('保存中…') : t('保存 Proxy')}
+            <button type="button" className="btn btn-sm btn-toolbar settings-proxy-btn" disabled={proxySaving} onClick={onSaveProxy}>
+              {proxySaving ? t('保存中…') : t('保存')}
             </button>
           </div>
-          <div className="settings-hint">{t('留空表示直连，不使用 Proxy')}</div>
+        </div>
+
+        <div className="settings-section">
+          <div className="settings-section-title">{t('自动化')}</div>
+          <div className="settings-toggle-row">
+            <label className="settings-notify-toggle">
+              <input
+                type="checkbox"
+                checked={autoSwitch.enabled}
+                onChange={(e) => onChangeAutoSwitch({ enabled: e.target.checked })}
+              />
+              <span>{t('自动切换')}</span>
+            </label>
+            <label className="settings-notify-toggle">
+              <input
+                type="checkbox"
+                checked={autoSwitch.includeFree}
+                onChange={(e) => onChangeAutoSwitch({ includeFree: e.target.checked })}
+              />
+              <span>{t('纳入 Free')}</span>
+            </label>
+            <label className="settings-notify-toggle">
+              <input
+                type="checkbox"
+                checked={autoWarmupEnabled}
+                onChange={(e) => onChangeAutoWarmup(e.target.checked)}
+              />
+              <span>{t('5h 预热')}</span>
+            </label>
+          </div>
         </div>
 
         <div className="settings-section">
@@ -143,7 +173,7 @@ export function SettingsPanel({
               checked={resetNotify.enabled}
               onChange={(e) => onChangeResetNotify({ enabled: e.target.checked })}
             />
-            <span>{resetNotify.enabled ? t('已开启') : t('已关闭')}</span>
+            <span>{t('启用')}</span>
           </label>
           <div className="settings-threshold-group" role="group" aria-label={t('通知时间')}>
             {AVAILABLE_RESET_NOTIFY_THRESHOLDS.map((mins) => {
@@ -171,10 +201,10 @@ export function SettingsPanel({
         </div>
 
         <div className="settings-section">
-          <div className="settings-section-title">{t('备份与还原')}</div>
+          <div className="settings-section-title">{t('备份')}</div>
           <div className="settings-backup-row">
             <button type="button" className="btn btn-toolbar settings-backup-btn" onClick={onImportAuthJson}>
-              {t('从 JSON 导入')}
+              {t('导入')}
             </button>
             <button
               type="button"
@@ -182,7 +212,7 @@ export function SettingsPanel({
               disabled={!hasAccounts}
               onClick={onExportAuthJson}
             >
-              {t('导出 JSON')}
+              {t('导出')}
             </button>
           </div>
         </div>

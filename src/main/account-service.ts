@@ -1033,11 +1033,17 @@ export class AccountService {
   private loginSession: { client: CodexRpcClient; cancelled: boolean } | null = null
   private loginWindow: BrowserWindow | null = null
   private readonly refreshes = new Map<string, Promise<SavedAccount>>()
+  private readonly warmups = new Map<string, Promise<WarmupOneResult>>()
+  private batchWarmupInFlight: Promise<WarmupBatchResult> | null = null
   private readonly discoveringWorkspaces = new Set<string>()
   private activeWarmups = 0
 
   isLoginInProgress(): boolean {
     return this.loginSession !== null
+  }
+
+  isWarmupInProgress(): boolean {
+    return this.activeWarmups > 0 || this.batchWarmupInFlight !== null
   }
 
   cancelAddViaLogin(): void {
@@ -1092,7 +1098,7 @@ export class AccountService {
     const win = new BrowserWindow({
       width: 520,
       height: 760,
-      title: 'Codex 登入',
+      title: mainText('Codex 登录'),
       show: true,
       backgroundColor: '#ffffff',
       icon: path.join(process.resourcesPath, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
@@ -1148,11 +1154,9 @@ export class AccountService {
     }
     void dialog.showMessageBox({
       type: 'info',
-      title: mainText('已用外部浏览器打开登录页'),
-      message: mainText('已用系统浏览器打开登录页，登录链接也已复制到剪贴簿。'),
-      detail:
-        `${mainText('完成登录后本工具会自动加入帐号；若浏览器没跳转，请手动贴上链接。')}\n\n` +
-        `${mainText('登录链接已复制，建议用无痕视窗开启以便切换 Google 帐号。')}`
+      title: mainText('外部浏览器登录'),
+      message: mainText('已打开登录页，链接已复制'),
+      detail: mainText('完成后自动加入')
     }).catch(() => {})
   }
 
@@ -1731,9 +1735,9 @@ export class AccountService {
       : openEmbedded(verificationUrl)
     void dialog.showMessageBox({
       type: 'info',
-      title: '设备码登录',
-      message: '请在验证页面输入已复制的验证码。',
-      detail: `验证码: ${userCode}\n登录地址: ${verificationUrl}`
+      title: mainText('设备码登录'),
+      message: mainText('验证码已复制'),
+      detail: `${mainText('验证码')}: ${userCode}\n${mainText('登录地址')}: ${verificationUrl}`
     }).catch(() => {})
     await load
   }
@@ -2014,7 +2018,7 @@ export class AccountService {
       success: true,
       activeAccountId,
       backupPath,
-      warning: '已有 Codex / IDE 会话可能需要重开后才会使用新账号'
+      warning: '已切换'
     }
   }
 
@@ -2130,7 +2134,7 @@ export class AccountService {
   }
 
   async refreshAutomatically(): Promise<boolean> {
-    if (this.loginSession || this.refreshes.size > 0 || this.activeWarmups > 0) return false
+    if (this.loginSession || this.refreshes.size > 0 || this.isWarmupInProgress()) return false
     const { accounts, activeAccountId } = this.listAccounts()
     const ids = accounts.filter((account) =>
       account.id === activeAccountId || (account.status !== 'snapshot_corrupt' && account.status !== 'unauthorized')
@@ -2152,13 +2156,16 @@ export class AccountService {
     return results.filter((account): account is SavedAccount => account !== null)
   }
 
-  async warmupOne(accountId: string): Promise<WarmupOneResult> {
+  warmupOne(accountId: string): Promise<WarmupOneResult> {
+    const pending = this.warmups.get(accountId)
+    if (pending) return pending
     this.activeWarmups++
-    try {
-      return await this.warmupSavedAccount(accountId)
-    } finally {
+    const run = this.warmupSavedAccount(accountId).finally(() => {
       this.activeWarmups--
-    }
+      if (this.warmups.get(accountId) === run) this.warmups.delete(accountId)
+    })
+    this.warmups.set(accountId, run)
+    return run
   }
 
   private async warmupSavedAccount(accountId: string): Promise<WarmupOneResult> {
@@ -2294,7 +2301,16 @@ export class AccountService {
     }
   }
 
-  async warmupNeverRefreshed(): Promise<WarmupBatchResult> {
+  warmupNeverRefreshed(): Promise<WarmupBatchResult> {
+    if (this.batchWarmupInFlight) return this.batchWarmupInFlight
+    const run = this.runBatchWarmup().finally(() => {
+      if (this.batchWarmupInFlight === run) this.batchWarmupInFlight = null
+    })
+    this.batchWarmupInFlight = run
+    return run
+  }
+
+  private async runBatchWarmup(): Promise<WarmupBatchResult> {
     const { accounts } = this.listAccounts()
     const targets = accounts.filter((a) => shouldWarmupInBatch(a.lastQuotaSnapshot))
 

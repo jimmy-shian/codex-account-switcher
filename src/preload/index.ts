@@ -1,5 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AppPage, CodexTerminal, LoginMode, QuotaViewMode, ResetNotificationSettings } from '@shared/types'
+import type {
+  AppPage,
+  AutoSwitchSettings,
+  CodexTerminal,
+  LoginMode,
+  QuotaViewMode,
+  ResetNotificationSettings
+} from '@shared/types'
 import type { ThemeMode } from '@shared/theme'
 
 contextBridge.exposeInMainWorld('codexSwitcher', {
@@ -47,6 +54,12 @@ contextBridge.exposeInMainWorld('codexSwitcher', {
   getResetNotifySettings: () => ipcRenderer.invoke('settings:getResetNotify'),
   setResetNotifySettings: (patch: Partial<ResetNotificationSettings>) =>
     ipcRenderer.invoke('settings:setResetNotify', patch),
+  getAutoSwitchSettings: () => ipcRenderer.invoke('settings:getAutoSwitch'),
+  setAutoSwitchSettings: (patch: Partial<AutoSwitchSettings>) =>
+    ipcRenderer.invoke('settings:setAutoSwitch', patch),
+  getAutoWarmupSettings: () => ipcRenderer.invoke('settings:getAutoWarmup'),
+  setAutoWarmupEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke('settings:setAutoWarmup', enabled),
   getProxyUrl: () => ipcRenderer.invoke('settings:getProxyUrl'),
   setProxyUrl: (proxyUrl: string) => ipcRenderer.invoke('settings:setProxyUrl', proxyUrl),
   getPaths: () => ipcRenderer.invoke('paths:get'),

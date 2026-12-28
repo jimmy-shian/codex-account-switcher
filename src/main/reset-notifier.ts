@@ -13,10 +13,11 @@ export interface ResetNotifierOptions {
   listAccounts: () => SavedAccount[]
   onOpenResetPage: () => void
   onForegroundNotice: (text: string) => void
+  onTick?: (nowSec: number) => void
 }
 
 export class ResetNotifier {
-  private readonly sentKeys = new Set<string>()
+  private readonly sentKeys = new Map<string, number>()
   private readonly activeNotifications = new Set<Notification>()
   private intervalTimer: NodeJS.Timeout | null = null
   private initialTimer: NodeJS.Timeout | null = null
@@ -27,9 +28,15 @@ export class ResetNotifier {
     this.stop()
     this.initialTimer = setTimeout(() => {
       this.initialTimer = null
-      this.checkNow()
+      this.runTick()
     }, INITIAL_CHECK_DELAY_MS)
-    this.intervalTimer = setInterval(() => this.checkNow(), CHECK_INTERVAL_MS)
+    this.intervalTimer = setInterval(() => this.runTick(), CHECK_INTERVAL_MS)
+  }
+
+  private runTick(): void {
+    const nowSec = Math.floor(Date.now() / 1000)
+    this.checkNow(nowSec)
+    this.options.onTick?.(nowSec)
   }
 
   stop(): void {
@@ -44,10 +51,8 @@ export class ResetNotifier {
   }
 
   private pruneExpiredKeys(nowSec: number): void {
-    for (const key of this.sentKeys) {
-      const parts = key.split(':')
-      const resetsAt = Number(parts[parts.length - 2])
-      if (Number.isFinite(resetsAt) && resetsAt <= nowSec) {
+    for (const [key, resetsAt] of this.sentKeys) {
+      if (resetsAt <= nowSec) {
         this.sentKeys.delete(key)
       }
     }
@@ -78,11 +83,12 @@ export class ResetNotifier {
     this.pruneExpiredKeys(nowSec)
     const settings = getResetNotifySettings()
     const locale: UiLocale = getLocale()
-    const due = collectDueResetNotices(this.options.listAccounts(), settings, this.sentKeys, nowSec, locale)
+    const sentSet = new Set(this.sentKeys.keys())
+    const due = collectDueResetNotices(this.options.listAccounts(), settings, sentSet, nowSec, locale)
     if (due.length === 0) return 0
 
     for (const event of due) {
-      this.sentKeys.add(event.key)
+      this.sentKeys.set(event.key, event.resetsAt)
     }
 
     if (due.length > MAX_INDIVIDUAL_NOTICES) {

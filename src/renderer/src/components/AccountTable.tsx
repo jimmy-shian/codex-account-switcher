@@ -134,28 +134,28 @@ export const AccountTable = memo(function AccountTable({
     <table className="account-table">
       <thead>
         <tr>
-          <th>{t('账号信息')}</th>
+          <th>{t('账号')}</th>
           <SortableHeader
-            label={t('5h 额度')}
+            label={t('5h')}
             field="5h"
             sortConfig={sortConfig}
-            title={t('点击按额度比例排序')}
+            title={t('按比例排序')}
             t={t}
             onSort={onSort}
           />
           <SortableHeader
-            label={t('7d / 30d 额度')}
+            label={t('7d / 30d')}
             field="7d"
             sortConfig={sortConfig}
-            title={t('点击按额度比例排序')}
+            title={t('按比例排序')}
             t={t}
             onSort={onSort}
           />
           <SortableHeader
-            label={t('到期倒数')}
+            label={t('倒数')}
             field="reset"
             sortConfig={sortConfig}
-            title={t('点击按到期时间排序')}
+            title={t('按到期排序')}
             t={t}
             onSort={onSort}
           />
@@ -201,7 +201,7 @@ export const AccountTable = memo(function AccountTable({
                   )}
                   <div
                     className="account-primary account-copy"
-                    title={t('点击复制账号')}
+                    title={t('复制账号')}
                     role="button"
                     tabIndex={0}
                     onClick={() => onCopyEmail(a.email)}
@@ -315,8 +315,8 @@ export const AccountTable = memo(function AccountTable({
                       type="button"
                       className="btn btn-sm btn-primary btn-action-primary"
                       onClick={onOpenCodexWindow}
-                      title={t('打开 GPT 窗口')}
-                      aria-label={t('打开 GPT 窗口')}
+                      title={t('打开')}
+                      aria-label={t('打开')}
                     >
                       <OpIcon kind="switch" />
                       <span className="btn-label">{t('使用中')}</span>

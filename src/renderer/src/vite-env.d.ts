@@ -4,6 +4,8 @@ import type { UiLocale } from '@shared/i18n'
 import type { ThemeMode } from '@shared/theme'
 import type {
   AppPage,
+  AutoSwitchSettings,
+  AutoWarmupSettings,
   CodexLaunchResult,
   CodexProcessInfo,
   CodexRestartResult,
@@ -82,6 +84,10 @@ declare global {
       setQuotaViewMode: (mode: QuotaViewMode) => Promise<QuotaViewMode>
       getResetNotifySettings: () => Promise<ResetNotificationSettings>
       setResetNotifySettings: (patch: Partial<ResetNotificationSettings>) => Promise<ResetNotificationSettings>
+      getAutoSwitchSettings: () => Promise<AutoSwitchSettings>
+      setAutoSwitchSettings: (patch: Partial<AutoSwitchSettings>) => Promise<AutoSwitchSettings>
+      getAutoWarmupSettings: () => Promise<AutoWarmupSettings>
+      setAutoWarmupEnabled: (enabled: boolean) => Promise<AutoWarmupSettings>
       getProxyUrl: () => Promise<string>
       setProxyUrl: (proxyUrl: string) => Promise<string>
       getPaths: () => Promise<PathsSnapshot>

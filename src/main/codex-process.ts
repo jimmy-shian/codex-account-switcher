@@ -323,7 +323,7 @@ export function launchCodex(): CodexLaunchResult {
       exePath: appxId,
       workDir: process.cwd(),
       pid,
-      message: pid != null ? '已启动 Codex 桌面版应用' : 'Codex 桌面版应用启动失败'
+      message: pid != null ? '已启动 Codex' : '启动失败'
     }
   }
 
@@ -338,7 +338,7 @@ export function launchCodex(): CodexLaunchResult {
       exePath: '',
       workDir: cwd,
       pid: null,
-      message: '找不到 codex 执行档，请在「路径设置」指定'
+      message: '找不到 codex 执行档'
     }
   }
 
@@ -355,7 +355,7 @@ export function launchCodex(): CodexLaunchResult {
       exePath,
       workDir: cwd,
       pid,
-      message: pid != null ? '已在 Windows Terminal 启动 codex' : 'Windows Terminal 启动失败'
+      message: pid != null ? '已启动 codex' : '启动失败'
     }
   }
 
@@ -368,7 +368,7 @@ export function launchCodex(): CodexLaunchResult {
       exePath,
       workDir: cwd,
       pid,
-      message: pid != null ? '已打开 cmd 窗口启动 codex' : 'cmd 启动失败'
+      message: pid != null ? '已启动 codex' : '启动失败'
     }
   }
 
@@ -425,7 +425,7 @@ export async function restartCodex(signal?: AbortSignal): Promise<CodexRestartRe
       exePath: '',
       workDir: '',
       pid: null,
-      message: `Codex 关闭失败（仍有 ${remaining.length} 个进程残留），未执行启动`,
+      message: `关闭失败，残留 ${remaining.length}`,
       stopped,
       remaining
     }
@@ -457,7 +457,7 @@ export async function restartCodex(signal?: AbortSignal): Promise<CodexRestartRe
 
   return {
     ...launched,
-    message: launched.via === 'appx' ? '已重启 Codex 桌面版应用' : '已重启 Codex',
+    message: '已重启 Codex',
     stopped,
     remaining
   }

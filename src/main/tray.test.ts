@@ -21,9 +21,12 @@ vi.mock('electron', () => ({
   }
 }))
 
+import { toTraditional } from '@shared/i18n'
+
 vi.mock('./settings', () => ({
+  getAutoSwitchSettings: () => ({ enabled: true, includeFree: false }),
   getLocale: () => 'zh-TW',
-  mainText: (text: string) => text
+  mainText: (text: string) => toTraditional(text)
 }))
 
 import { buildTrayMenuTemplate, createTray, destroyTray } from './tray'
@@ -88,6 +91,9 @@ describe('tray dynamic menu', () => {
     }
 
     const template = buildTrayMenuTemplate(host, now)
+    const totalItem = template.find((item) => typeof item.label === 'string' && item.label.includes('總剩餘'))
+    expect(totalItem?.enabled).toBe(false)
+    expect(totalItem?.label).toBe('總剩餘 5h 160% · 2/2')
     const nextItem = template.find((item) => typeof item.label === 'string' && item.label.includes('b@test.com'))
     expect(nextItem?.checked).toBe(false)
     nextItem?.click?.(undefined as never, undefined, undefined as never)

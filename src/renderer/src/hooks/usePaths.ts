@@ -148,7 +148,7 @@ export function usePaths(): {
       const r = await window.codexSwitcher.stopCodex()
       await refreshRunning()
       return {
-        message: r.stopped.length === 0 ? '没有运行中的 Codex' : `已关闭 ${r.stopped.length} 个 Codex 进程`
+        message: r.stopped.length === 0 ? '未运行 Codex' : `已关闭 ${r.stopped.length} 个`
       }
     } finally {
       setBusy(false)

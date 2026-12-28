@@ -97,16 +97,16 @@ export const ResetSoonPage = memo(function ResetSoonPage({
             aria-pressed={onlyWithQuota}
             onClick={() => setOnlyWithQuota((prev) => !prev)}
           >
-            {t('仅有额度')}
+            {t('有额度')}
           </button>
         </div>
         <div className="reset-meta">
-          <span className="reset-count">{t(`共 ${items.length} 项`)}</span>
+          <span className="reset-count">{t(`${items.length} 项`)}</span>
         </div>
       </div>
 
       {items.length === 0 ? (
-        <div className="empty">{t('无即将重置账号')}</div>
+        <div className="empty">{t('无待重置账号')}</div>
       ) : (
         <div className="reset-list">
           {items.map((item) => {
@@ -165,7 +165,7 @@ export const ResetSoonPage = memo(function ResetSoonPage({
                       {a.email}
                     </span>
                     {item.isActive ? <span className="plan-badge plan-badge-active">{t('当前')}</span> : null}
-                    {isRecommended ? <span className="plan-badge plan-badge-recommend">{t('建议切换')}</span> : null}
+                    {isRecommended ? <span className="plan-badge plan-badge-recommend">{t('推荐')}</span> : null}
                     <span className={planBadgeClass(planText)}>{planText}</span>
                   </div>
                   <div className="account-sub">

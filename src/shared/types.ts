@@ -61,6 +61,16 @@ export interface ResetNotificationSettings {
   thresholdsMins: number[]
 }
 
+export interface AutoSwitchSettings {
+  enabled: boolean
+  includeFree: boolean
+}
+
+export interface AutoWarmupSettings {
+  enabled: boolean
+  lastResetAt: Record<string, number>
+}
+
 export interface ResetNoticeEvent {
   key: string
   accountId: string

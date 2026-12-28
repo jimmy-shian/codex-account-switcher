@@ -12,8 +12,26 @@ const mocks = vi.hoisted(() => ({
   windows: [] as any[],
   createTray: vi.fn(),
   destroyTray: vi.fn(),
+  updateTrayLocale: vi.fn(),
   refreshAutomatically: vi.fn(async () => false),
-  refreshAll: vi.fn(async () => [])
+  refreshAll: vi.fn(async () => []),
+  listAccounts: vi.fn(() => ({ accounts: [] as any[], activeAccountId: null as string | null, liveAuthPresent: false })),
+  switchAccount: vi.fn(async () => ({ success: true, activeAccountId: null as string | null, backupPath: null, warning: '' })),
+  listCodexProcesses: vi.fn(async () => [] as any[]),
+  restartCodex: vi.fn(async () => ({ launched: true, via: 'appx', exePath: '', workDir: '', pid: 1, message: '已重启 Codex', stopped: [], remaining: [] })),
+  refreshOne: vi.fn(async (id: string) => mocks.listAccounts().accounts.find((a: any) => a.id === id)),
+  warmupOne: vi.fn(async (id: string) => ({
+    account: mocks.listAccounts().accounts.find((a: any) => a.id === id),
+    mode: 'warmed',
+    message: 'ok'
+  })),
+  autoSwitchSettings: { enabled: false, includeFree: false },
+  autoWarmupSettings: { enabled: true, lastResetAt: {} as Record<string, number> },
+  markAutoWarmupResetHandled: vi.fn((accountId: string, resetsAt: number) => {
+    if ((mocks.autoWarmupSettings.lastResetAt[accountId] ?? 0) < resetsAt) {
+      mocks.autoWarmupSettings.lastResetAt[accountId] = resetsAt
+    }
+  })
 }))
 
 vi.mock('electron', async () => {
@@ -49,22 +67,43 @@ vi.mock('electron', async () => {
 })
 vi.mock('./account-service', () => ({
   AccountService: class {
-    listAccounts = vi.fn(() => ({ accounts: [], activeAccountId: null, liveAuthPresent: false }))
+    listAccounts = mocks.listAccounts
+    isLoginInProgress = () => false
+    isWarmupInProgress = () => false
     refreshAll = mocks.refreshAll
+    refreshOne = mocks.refreshOne
     refreshAutomatically = mocks.refreshAutomatically
+    switchAccount = mocks.switchAccount
+    warmupOne = mocks.warmupOne
   }
 }))
-vi.mock('./codex-process', () => ({}))
+vi.mock('./codex-process', () => ({
+  listCodexProcesses: mocks.listCodexProcesses,
+  restartCodex: mocks.restartCodex
+}))
 vi.mock('./paths', () => ({ invalidateCodexExeCache: vi.fn() }))
 vi.mock('./settings', () => ({
+  getAutoSwitchSettings: () => mocks.autoSwitchSettings,
+  getAutoWarmupSettings: () => mocks.autoWarmupSettings,
   getLocale: () => 'zh-CN',
   getResetNotifySettings: () => ({ enabled: false, thresholdsMins: [] }),
   getTheme: () => 'system',
-  mainText: (text: string) => text
+  mainText: (text: string) => text,
+  markAutoWarmupResetHandled: mocks.markAutoWarmupResetHandled,
+  removeAutoWarmupAccount: vi.fn(),
+  setAutoSwitchSettings: vi.fn((patch: { enabled?: boolean; includeFree?: boolean }) => ({
+    ...mocks.autoSwitchSettings,
+    ...patch
+  })),
+  setAutoWarmupEnabled: vi.fn((enabled: boolean) => {
+    mocks.autoWarmupSettings.enabled = enabled
+    return mocks.autoWarmupSettings
+  })
 }))
 vi.mock('./tray', () => ({
   createTray: mocks.createTray,
   destroyTray: mocks.destroyTray,
+  updateTrayLocale: mocks.updateTrayLocale,
   isTrayAvailable: () => true,
   notifyHiddenToTray: vi.fn(),
   resolveAppIcon: () => ''
@@ -85,6 +124,12 @@ describe('main process lifecycle', () => {
     })
     mocks.app.requestSingleInstanceLock.mockReturnValue(true)
     mocks.refreshAutomatically.mockResolvedValue(false)
+    mocks.listAccounts.mockReturnValue({ accounts: [], activeAccountId: null, liveAuthPresent: false })
+    mocks.listCodexProcesses.mockResolvedValue([])
+    mocks.autoSwitchSettings.enabled = false
+    mocks.autoSwitchSettings.includeFree = false
+    mocks.autoWarmupSettings.enabled = true
+    mocks.autoWarmupSettings.lastResetAt = {}
     mocks.windows.length = 0
     originalExitListeners = process.listeners('exit')
     vi.stubEnv('CODEX_DEBUG_REFRESH_ALL', '')
@@ -161,5 +206,132 @@ describe('main process lifecycle', () => {
     expect(exitListener).toBeDefined()
     exitListener!(0)
     expect(mocks.destroyTray).toHaveBeenCalledTimes(2)
+  })
+
+  it('auto-switches to nearest available paid account after automatic refresh when enabled', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    mocks.autoSwitchSettings.enabled = true
+    mocks.autoSwitchSettings.includeFree = false
+    mocks.refreshAutomatically.mockResolvedValue(true)
+    mocks.listCodexProcesses.mockResolvedValue([{ pid: 42, name: 'codex.exe', exePath: 'codex.exe' }])
+    mocks.listAccounts.mockReturnValue({
+      accounts: [
+        {
+          id: 'plus-empty',
+          email: 'empty@test.com',
+          planType: 'plus',
+          status: 'ok',
+          lastQuotaSnapshot: {
+            limitId: 'codex',
+            limitName: null,
+            primary: { usedPercent: 100, resetsAt: now + 3600, windowDurationMins: 300 },
+            secondary: { usedPercent: 20, resetsAt: now + 7200, windowDurationMins: 10080 },
+            credits: null,
+            planType: 'plus',
+            refreshedAt: '2026-12-28T00:00:00.000Z'
+          }
+        },
+        {
+          id: 'free-soon',
+          email: 'free@test.com',
+          planType: 'free',
+          status: 'ok',
+          lastQuotaSnapshot: {
+            limitId: 'codex',
+            limitName: null,
+            primary: { usedPercent: 10, resetsAt: now + 600, windowDurationMins: 43200 },
+            secondary: null,
+            credits: null,
+            planType: 'free',
+            refreshedAt: '2026-12-28T00:00:00.000Z'
+          }
+        },
+        {
+          id: 'team-near',
+          email: 'team@test.com',
+          planType: 'team',
+          status: 'ok',
+          lastQuotaSnapshot: {
+            limitId: 'codex',
+            limitName: null,
+            primary: { usedPercent: 10, resetsAt: now + 1800, windowDurationMins: 300 },
+            secondary: { usedPercent: 50, resetsAt: now + 3600, windowDurationMins: 10080 },
+            credits: null,
+            planType: 'team',
+            refreshedAt: '2026-12-28T00:00:00.000Z'
+          }
+        }
+      ],
+      activeAccountId: 'plus-empty',
+      liveAuthPresent: true
+    })
+
+    await boot()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(mocks.switchAccount).toHaveBeenCalledWith('team-near', expect.any(Object))
+    expect(mocks.restartCodex).toHaveBeenCalledOnce()
+  })
+
+  it('auto-warms due 5h reset accounts once per reset cycle and skips already refreshed cycles', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const dueResetTs = now - 30
+    const dueAccount = {
+      id: 'plus-due',
+      email: 'due@test.com',
+      planType: 'plus',
+      status: 'ok',
+      lastQuotaSnapshot: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 100, resetsAt: dueResetTs, windowDurationMins: 300 },
+        secondary: { usedPercent: 20, resetsAt: now + 86400, windowDurationMins: 10080 },
+        credits: null,
+        planType: 'plus',
+        refreshedAt: '2026-12-28T00:00:00.000Z'
+      }
+    }
+    const alreadyActiveAfterRefresh = {
+      id: 'team-moved',
+      email: 'moved@test.com',
+      planType: 'team',
+      status: 'ok',
+      lastQuotaSnapshot: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 100, resetsAt: dueResetTs, windowDurationMins: 300 },
+        secondary: { usedPercent: 20, resetsAt: now + 86400, windowDurationMins: 10080 },
+        credits: null,
+        planType: 'team',
+        refreshedAt: '2026-12-28T00:00:00.000Z'
+      }
+    }
+    mocks.refreshAutomatically.mockResolvedValue(true)
+    mocks.listAccounts.mockReturnValue({
+      accounts: [dueAccount, alreadyActiveAfterRefresh],
+      activeAccountId: 'plus-due',
+      liveAuthPresent: true
+    })
+    mocks.refreshOne.mockImplementation(async (id: string) => {
+      if (id === 'team-moved') {
+        return {
+          ...alreadyActiveAfterRefresh,
+          lastQuotaSnapshot: {
+            ...alreadyActiveAfterRefresh.lastQuotaSnapshot,
+            primary: { usedPercent: 5, resetsAt: now + 18000, windowDurationMins: 300 }
+          }
+        }
+      }
+      return dueAccount
+    })
+
+    await boot()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(mocks.warmupOne).toHaveBeenCalledTimes(1)
+    expect(mocks.warmupOne).toHaveBeenCalledWith('plus-due')
+    expect(mocks.autoWarmupSettings.lastResetAt['plus-due']).toBe(dueResetTs)
+    expect(mocks.autoWarmupSettings.lastResetAt['team-moved']).toBe(dueResetTs)
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(mocks.warmupOne).toHaveBeenCalledTimes(1)
   })
 })

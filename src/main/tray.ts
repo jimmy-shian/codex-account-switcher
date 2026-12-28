@@ -2,9 +2,10 @@ import { Menu, nativeImage, Tray, type MenuItemConstructorOptions, type NativeIm
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { formatTotalRemainingLabel, summarizeTotalRemainingQuota } from '@shared/auto-switch'
 import { buildTrayResetEntries } from '@shared/reset-notify'
 import type { SavedAccount } from '@shared/types'
-import { getLocale, mainText } from './settings'
+import { getAutoSwitchSettings, getLocale, mainText } from './settings'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -40,6 +41,9 @@ export function buildTrayMenuTemplate(
 ): MenuItemConstructorOptions[] {
   const locale = getLocale()
   const { accounts, activeAccountId } = host.listAccounts()
+  const { includeFree } = getAutoSwitchSettings()
+  const totalSummary = summarizeTotalRemainingQuota(accounts, includeFree)
+  const totalLabel = mainText(formatTotalRemainingLabel(totalSummary))
   const entries = buildTrayResetEntries(accounts, activeAccountId, locale, nowSec)
   const resetItems: MenuItemConstructorOptions[] =
     entries.length === 0
@@ -58,6 +62,8 @@ export function buildTrayMenuTemplate(
   return [
     { label: mainText('显示主窗口'), click: () => defer(() => host.showMainWindow()) },
     { label: mainText('即将重置'), click: () => defer(() => host.openResetPage()) },
+    { type: 'separator' },
+    { label: escapeMenuLabel(totalLabel), enabled: false },
     { type: 'separator' },
     ...resetItems,
     { type: 'separator' },
@@ -108,6 +114,14 @@ export function createTray(host: TrayHost): void {
   })
 }
 
+export function updateTrayLocale(): void {
+  try {
+    tray?.setToolTip(mainText('Codex 切号器'))
+  } catch {
+    return
+  }
+}
+
 export function notifyHiddenToTray(): void {
   if (balloonShown || !tray || process.platform !== 'win32') return
   balloonShown = true
@@ -115,7 +129,7 @@ export function notifyHiddenToTray(): void {
     tray.displayBalloon({
       icon: resolveTrayImage(),
       title: mainText('Codex 切号器'),
-      content: mainText('已缩小到系统托盘，点击图标即可快速打开；右键图标可退出。')
+      content: mainText('已缩小到系统托盘')
     })
   } catch {
     /* 气泡通知失败不影响功能 */

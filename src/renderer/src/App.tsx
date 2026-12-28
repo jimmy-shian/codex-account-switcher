@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AppPage,
+  AutoSwitchSettings,
   LiveSessionInfo,
   LoginMode,
   QuotaViewMode,
   ResetNotificationSettings,
   SavedAccount
 } from '@shared/types'
+import { DEFAULT_AUTO_SWITCH_SETTINGS, normalizeAutoSwitchSettings } from '@shared/auto-switch'
+import { DEFAULT_AUTO_WARMUP_SETTINGS, normalizeAutoWarmupSettings } from '@shared/auto-warmup'
 import { isQuotaViewMode } from '@shared/types'
 import { getNearestResetTs, getQuotaDisplayWindows } from '@shared/quota-summary'
 import {
@@ -50,6 +53,8 @@ export default function App() {
   const [proxyUrl, setProxyUrl] = useState('')
   const [proxySaving, setProxySaving] = useState(false)
   const [resetNotify, setResetNotify] = useState<ResetNotificationSettings>(DEFAULT_RESET_NOTIFY_SETTINGS)
+  const [autoSwitch, setAutoSwitch] = useState<AutoSwitchSettings>(DEFAULT_AUTO_SWITCH_SETTINGS)
+  const [autoWarmupEnabled, setAutoWarmupEnabled] = useState<boolean>(DEFAULT_AUTO_WARMUP_SETTINGS.enabled)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [quotaViewMode, setQuotaViewMode] = useState<QuotaViewMode>('both')
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
@@ -120,6 +125,18 @@ export default function App() {
       try {
         const savedNotify = await window.codexSwitcher.getResetNotifySettings()
         setResetNotify(normalizeResetNotifySettings(savedNotify))
+      } catch {
+        return
+      }
+      try {
+        const savedAutoSwitch = await window.codexSwitcher.getAutoSwitchSettings()
+        setAutoSwitch(normalizeAutoSwitchSettings(savedAutoSwitch))
+      } catch {
+        return
+      }
+      try {
+        const savedAutoWarmup = await window.codexSwitcher.getAutoWarmupSettings()
+        setAutoWarmupEnabled(normalizeAutoWarmupSettings(savedAutoWarmup).enabled)
       } catch {
         return
       }
@@ -257,7 +274,7 @@ export default function App() {
     try {
       const saved = await window.codexSwitcher.setProxyUrl(proxyUrl)
       setProxyUrl(saved)
-      showToast(saved ? t(`已存储 Proxy：${saved}`) : t('已设为直连（不使用 Proxy）'))
+      showToast(saved ? t(`已保存 Proxy：${saved}`) : t('已设为直连'))
     } catch (e) {
       showError(e)
     } finally {
@@ -274,6 +291,30 @@ export default function App() {
     try {
       const saved = await window.codexSwitcher.setResetNotifySettings(patch)
       setResetNotify(normalizeResetNotifySettings(saved))
+    } catch (e) {
+      showError(e)
+    }
+  }
+
+  const onChangeAutoSwitch = async (patch: Partial<AutoSwitchSettings>) => {
+    const optimistic = normalizeAutoSwitchSettings({
+      enabled: patch.enabled ?? autoSwitch.enabled,
+      includeFree: patch.includeFree ?? autoSwitch.includeFree
+    })
+    setAutoSwitch(optimistic)
+    try {
+      const saved = await window.codexSwitcher.setAutoSwitchSettings(patch)
+      setAutoSwitch(normalizeAutoSwitchSettings(saved))
+    } catch (e) {
+      showError(e)
+    }
+  }
+
+  const onChangeAutoWarmup = async (enabled: boolean) => {
+    setAutoWarmupEnabled(enabled)
+    try {
+      const saved = await window.codexSwitcher.setAutoWarmupEnabled(enabled)
+      setAutoWarmupEnabled(normalizeAutoWarmupSettings(saved).enabled)
     } catch (e) {
       showError(e)
     }
@@ -324,7 +365,7 @@ export default function App() {
       const r = await window.codexSwitcher.refreshAll()
       if (!quota.isActive(operationId)) return
       applyListState(r)
-      showToast(t('已刷新全部额度'))
+      showToast(t('已刷新全部'))
     } catch (e) {
       if (quota.isActive(operationId)) showError(e)
     } finally {
@@ -344,7 +385,7 @@ export default function App() {
       if (!quota.isActive(operationId)) return
       applyListState(r2)
       setLiveInfo(null)
-      showToast(t('已汇入 Live 并刷新全部'))
+      showToast(t('已汇入并刷新'))
     } catch (e) {
       if (quota.isActive(operationId)) showError(e)
     } finally {
@@ -450,7 +491,7 @@ export default function App() {
         const r = await window.codexSwitcher.refreshOne(id)
         if (!quota.isActive(operationId)) return
         applyListState(r)
-        showToast(t('已刷新该账号额度'))
+        showToast(t('已刷新'))
       } catch (e) {
         if (quota.isActive(operationId)) showError(e)
       } finally {
@@ -500,7 +541,7 @@ export default function App() {
 
   const onCopyEmail = useCallback(
     (email: string) => {
-      const done = () => showToast(t('已复制账号：') + email)
+      const done = () => showToast(t('已复制：') + email)
       const fallback = () => {
         try {
           const ta = document.createElement('textarea')
@@ -583,7 +624,7 @@ export default function App() {
         onWarmup={() => setWarmupConfirm({ mode: 'batch' })}
         onCopyAgentPrompt={() => {
           void window.codexSwitcher.copyAgentPrompt().then(() => {
-            showToast('已複製')
+            showToast(t('已复制'))
           })
         }}
       />
@@ -623,7 +664,7 @@ export default function App() {
           />
         ) : filtered.length === 0 ? (
           <div className="empty">
-            {accounts.length === 0 ? t('暂无账号，点击「添加账号」通过浏览器登录。') : t('当前筛选下无账号')}
+            {accounts.length === 0 ? t('暂无账号') : t('无匹配账号')}
           </div>
         ) : (
           <AccountTable
@@ -699,12 +740,12 @@ export default function App() {
       <SettingsPanel
         open={settingsOpen}
         themeMode={theme.mode}
-        systemDark={theme.systemDark}
-        resolved={theme.resolved}
         locale={locale}
         proxyUrl={proxyUrl}
         proxySaving={proxySaving}
         resetNotify={resetNotify}
+        autoSwitch={autoSwitch}
+        autoWarmupEnabled={autoWarmupEnabled}
         hasAccounts={accounts.length > 0}
         t={t}
         onClose={() => setSettingsOpen(false)}
@@ -713,6 +754,8 @@ export default function App() {
         onChangeProxy={setProxyUrl}
         onSaveProxy={() => void onSaveProxy()}
         onChangeResetNotify={(patch) => void onChangeResetNotify(patch)}
+        onChangeAutoSwitch={(patch) => void onChangeAutoSwitch(patch)}
+        onChangeAutoWarmup={(enabled) => void onChangeAutoWarmup(enabled)}
         onImportAuthJson={() => void onImportAuthJson()}
         onExportAuthJson={() => void onExportAuthJson()}
       />

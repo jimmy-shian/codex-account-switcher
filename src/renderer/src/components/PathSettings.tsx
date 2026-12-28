@@ -6,10 +6,10 @@ import { AnimatedSelect, type AnimatedSelectOption } from './AnimatedSelect'
 const TERMINAL_OPTIONS: CodexTerminal[] = ['auto', 'wt', 'cmd', 'none']
 
 const TERMINAL_LABELS: Record<CodexTerminal, string> = {
-  auto: '自动（优先 Windows Terminal）',
+  auto: '自动',
   wt: 'Windows Terminal',
-  cmd: 'cmd 窗口',
-  none: '直接执行（无窗口）'
+  cmd: 'CMD',
+  none: '无窗口'
 }
 
 function normalizePath(p: string): string {
@@ -88,13 +88,13 @@ function PathRow({
         <button
           type="button"
           className="btn btn-sm btn-ghost path-auto-reset"
-          title={t('清除自定义，恢复自动侦测')}
+          title={t('恢复自动')}
           onClick={() => {
             setDraft('')
             onCommit('')
           }}
         >
-          {t('重置为自动')}
+          {t('自动')}
         </button>
       ) : null}
       <span
@@ -164,20 +164,20 @@ export const PathSettings = memo(function PathSettings({
           aria-expanded={open}
           aria-controls="path-settings-body"
         >
-          <span>{open ? t('收起路径设置') : t('路径设置')}</span>
+          <span>{t('路径')}</span>
           <span className="path-settings-arrow" aria-hidden />
         </button>
         <span className="path-running">
-          {isRunning ? t(`Codex 运行中（${running.length}）`) : t('Codex 未启动')}
+          {isRunning ? t(`运行中 ${running.length}`) : t('未启动')}
         </span>
         <button
           type="button"
           className={isRunning ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-toolbar btn-start-codex'}
           onClick={onToggleCodex}
           disabled={busy}
-          title={isRunning ? t('关闭运行中的 Codex（Ctrl+Shift+Q）') : t('启动 Codex（Ctrl+Shift+Q）')}
+          title={isRunning ? t('关闭 Codex') : t('启动 Codex')}
         >
-          {isRunning ? t('关闭 Codex') : t('启动 Codex')}
+          {isRunning ? t('关闭') : t('启动')}
         </button>
       </div>
 
@@ -190,10 +190,10 @@ export const PathSettings = memo(function PathSettings({
         <div className="path-settings-body-inner">
           <div className="path-settings-body">
             <PathRow
-              label={t('Codex 执行文件')}
+              label={t('执行文件')}
               override={codexExeOverride}
               resolved={codexExeResolved}
-              emptyHint={t('未检测到，请浏览选择…')}
+              emptyHint={t('未检测到')}
               onPick={onPickCodexExe}
               onCommit={onCommitCodexExe}
               t={t}
@@ -257,7 +257,7 @@ function WorkDirInput({
         className={`path-row-input${isAuto ? ' is-auto' : ''}`}
         type="text"
         value={draft}
-        placeholder={t('留空＝当前目录')}
+        placeholder={t('当前目录')}
         aria-label={t('启动目录')}
         title={display}
         onChange={(e) => setDraft(e.target.value)}
@@ -281,13 +281,13 @@ function WorkDirInput({
         <button
           type="button"
           className="btn btn-sm btn-ghost path-auto-reset"
-          title={t('清除自定义，恢复自动（当前目录）')}
+          title={t('恢复自动')}
           onClick={() => {
             setDraft('')
             onCommit('')
           }}
         >
-          {t('重置为自动')}
+          {t('自动')}
         </button>
       ) : null}
       <span

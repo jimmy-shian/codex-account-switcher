@@ -1,5 +1,5 @@
 appId: com.local.codex-account-switcher
-productName: Codex切号器
+productName: Codex切號器
 forceCodeSigning: false
 electronLanguages:
   - zh-TW

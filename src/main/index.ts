@@ -6,6 +6,7 @@ import { AccountService } from './account-service'
 import { CodexActionController } from './codex-action-controller'
 import type {
   AppPage,
+  AutoSwitchSettings,
   CodexLaunchResult,
   CodexRestartResult,
   PathsSnapshot,
@@ -22,6 +23,8 @@ import {
   stopCodexProcesses
 } from './codex-process'
 import {
+  getAutoSwitchSettings,
+  getAutoWarmupSettings,
   getLocale,
   getProxyUrl,
   getQuotaViewMode,
@@ -29,6 +32,10 @@ import {
   getTheme,
   isCodexTerminal,
   mainText,
+  markAutoWarmupResetHandled,
+  removeAutoWarmupAccount,
+  setAutoSwitchSettings,
+  setAutoWarmupEnabled,
   setCodexExePath,
   setCodexTerminal,
   setCodexWorkDir,
@@ -38,12 +45,14 @@ import {
   setResetNotifySettings,
   setTheme
 } from './settings'
+import { isAccountQuotaExhausted, isAutoSwitchSourcePlan, pickNearestAvailableAccount } from '@shared/auto-switch'
+import { collectDueFiveHourWarmupAccounts, isFiveHourResetDue } from '@shared/auto-warmup'
 import { isUiLocale } from '@shared/i18n'
 import { planBadgeText } from '@shared/quota-summary'
 import { isThemeMode } from '@shared/theme'
 import { isQuotaViewMode } from '@shared/types'
 import { invalidateCodexExeCache } from './paths'
-import { createTray, destroyTray, isTrayAvailable, notifyHiddenToTray, resolveAppIcon } from './tray'
+import { createTray, destroyTray, isTrayAvailable, notifyHiddenToTray, resolveAppIcon, updateTrayLocale } from './tray'
 import { buildAgentPrompt, runCliCommand, type LocalApiAccountService } from './local-api'
 import { ResetNotifier } from './reset-notifier'
 
@@ -78,6 +87,9 @@ let cachedAccountsState: { accounts: SavedAccount[]; activeAccountId: string | n
   liveAuthPresent: false
 }
 const activeTrayNotifications = new Set<Notification>()
+let autoSwitchInFlight = false
+let autoWarmupInFlight = false
+let lastFailedAutoSwitchKey: string | null = null
 
 function getAccountsListAndCache(): {
   accounts: SavedAccount[]
@@ -158,6 +170,168 @@ function buildBlockedRestart(message: string, flags: { cancelled?: boolean; thro
   }
 }
 
+function emitForegroundNotice(text: string): void {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+    mainWindow.webContents.send('reset:notice', text)
+  }
+}
+
+function isServiceWarmupBusy(): boolean {
+  return typeof service.isWarmupInProgress === 'function' ? service.isWarmupInProgress() : false
+}
+
+async function maybeAutoWarmupFiveHour(nowSec = Math.floor(Date.now() / 1000)): Promise<boolean> {
+  if (
+    autoWarmupInFlight ||
+    autoSwitchInFlight ||
+    service.isLoginInProgress() ||
+    isServiceWarmupBusy() ||
+    codexActions.isBusy()
+  ) {
+    return false
+  }
+  const settings = getAutoWarmupSettings()
+  if (!settings.enabled) return false
+  const list = getAccountsListAndCache()
+  const due = collectDueFiveHourWarmupAccounts(list.accounts, settings, nowSec)
+  if (due.length === 0) return false
+
+  autoWarmupInFlight = true
+  let warmed = 0
+  let failed = 0
+  try {
+    for (const item of due) {
+      if (!getAutoWarmupSettings().enabled || service.isLoginInProgress() || codexActions.isBusy()) break
+      let currentResetTs = item.resetsAt
+      try {
+        const refreshed = await service.refreshOne(item.account.id)
+        const latestSettings = getAutoWarmupSettings()
+        if (!latestSettings.enabled || service.isLoginInProgress() || codexActions.isBusy()) break
+        const stillDue = isFiveHourResetDue(refreshed, latestSettings.lastResetAt, Math.floor(Date.now() / 1000))
+        if (stillDue == null) {
+          markAutoWarmupResetHandled(item.account.id, currentResetTs)
+          continue
+        }
+        currentResetTs = Math.max(currentResetTs, stillDue)
+        markAutoWarmupResetHandled(item.account.id, currentResetTs)
+        const result = await service.warmupOne(item.account.id)
+        if (result.mode === 'warmed') warmed += 1
+        else failed += 1
+      } catch {
+        markAutoWarmupResetHandled(item.account.id, currentResetTs)
+        failed += 1
+      }
+    }
+    notifyAccountsUpdated()
+    resetNotifier.checkNow()
+    if (warmed > 0 || failed > 0) {
+      const title = mainText('5h 自动预热')
+      const body = mainText(
+        failed > 0 ? `成功 ${warmed}，失败 ${failed}` : `已预热 ${warmed} 个`
+      )
+      showTrayNotice(title, body)
+      emitForegroundNotice(`${title} · ${body}`)
+    }
+    return warmed > 0 || failed > 0
+  } finally {
+    autoWarmupInFlight = false
+  }
+}
+
+async function runPostRefreshAutomation(): Promise<void> {
+  await maybeAutoWarmupFiveHour()
+  await maybeAutoSwitchAccount()
+}
+
+async function maybeAutoSwitchAccount(): Promise<boolean> {
+  if (
+    autoSwitchInFlight ||
+    autoWarmupInFlight ||
+    service.isLoginInProgress() ||
+    isServiceWarmupBusy() ||
+    codexActions.isBusy()
+  ) {
+    return false
+  }
+  const settings = getAutoSwitchSettings()
+  if (!settings.enabled) return false
+  const list = getAccountsListAndCache()
+  const active = list.accounts.find((item) => item.id === list.activeAccountId)
+  if (!active || !isAutoSwitchSourcePlan(active, settings.includeFree) || !isAccountQuotaExhausted(active)) {
+    lastFailedAutoSwitchKey = null
+    return false
+  }
+  const target = pickNearestAvailableAccount(list.accounts, list.activeAccountId, settings.includeFree)
+  if (!target) return false
+  const attemptKey = `${active.id}->${target.id}:${active.lastQuotaSnapshot?.refreshedAt ?? ''}`
+  if (lastFailedAutoSwitchKey === attemptKey) return false
+
+  autoSwitchInFlight = true
+  try {
+    const running = await listCodexProcesses()
+    if (
+      autoWarmupInFlight ||
+      service.isLoginInProgress() ||
+      isServiceWarmupBusy() ||
+      codexActions.isBusy()
+    ) {
+      return false
+    }
+    const latestSettings = getAutoSwitchSettings()
+    if (!latestSettings.enabled) return false
+    const latestList = getAccountsListAndCache()
+    const latestActive = latestList.accounts.find((item) => item.id === latestList.activeAccountId)
+    if (
+      !latestActive ||
+      latestActive.id !== active.id ||
+      !isAutoSwitchSourcePlan(latestActive, latestSettings.includeFree) ||
+      !isAccountQuotaExhausted(latestActive)
+    ) {
+      return false
+    }
+    const latestTarget = pickNearestAvailableAccount(
+      latestList.accounts,
+      latestList.activeAccountId,
+      latestSettings.includeFree
+    )
+    if (!latestTarget || latestTarget.id !== target.id) return false
+
+    const result = await performSwitchAccount(latestTarget.id, running.length > 0)
+    if (result.cancelled || result.throttled) return false
+    if (!result.success) {
+      lastFailedAutoSwitchKey = attemptKey
+      const title = mainText('自动切换失败')
+      const body = mainText(result.warning)
+      showTrayNotice(title, body)
+      emitForegroundNotice(body ? `${title} · ${body}` : title)
+      return false
+    }
+    lastFailedAutoSwitchKey = null
+    const after = getAccountsListAndCache()
+    const switched = after.accounts.find((item) => item.id === latestTarget.id) ?? latestTarget
+    const plan = planBadgeText(switched.lastQuotaSnapshot?.planType ?? switched.planType)
+    const title = mainText('已自动切换')
+    const body = [
+      `${switched.email} ${plan}`.trim(),
+      result.restart && !result.restart.launched ? mainText(result.restart.message) : ''
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    showTrayNotice(title, body)
+    emitForegroundNotice(body ? `${title} · ${body}` : title)
+    return true
+  } catch (error) {
+    lastFailedAutoSwitchKey = attemptKey
+    const title = mainText('自动切换失败')
+    const body = mainText(error instanceof Error ? error.message : String(error))
+    showTrayNotice(title, body)
+    emitForegroundNotice(body ? `${title} · ${body}` : title)
+    return false
+  } finally {
+    autoSwitchInFlight = false
+  }
+}
+
 async function switchAccountFromTray(accountId: string): Promise<void> {
   try {
     const result = await performSwitchAccount(accountId, true)
@@ -181,17 +355,16 @@ async function switchAccountFromTray(accountId: string): Promise<void> {
       .join(' · ')
     showTrayNotice(mainText('已切换'), body)
   } catch (error) {
-    showTrayNotice(mainText('切换失败'), error instanceof Error ? error.message : String(error))
+    showTrayNotice(mainText('切换失败'), mainText(error instanceof Error ? error.message : String(error)))
   }
 }
 
 const resetNotifier = new ResetNotifier({
   listAccounts: () => getAccountsListAndCache().accounts,
   onOpenResetPage: () => navigateMainWindow('resets'),
-  onForegroundNotice: (text) => {
-    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
-      mainWindow.webContents.send('reset:notice', text)
-    }
+  onForegroundNotice: emitForegroundNotice,
+  onTick: (nowSec) => {
+    void maybeAutoWarmupFiveHour(nowSec)
   }
 })
 
@@ -433,6 +606,7 @@ async function runAutomaticRefresh(): Promise<void> {
     if (await service.refreshAutomatically()) {
       notifyAccountsUpdated()
       resetNotifier.checkNow()
+      await runPostRefreshAutomation()
     }
   } catch (error) {
     process.stderr.write(`Automatic quota refresh failed: ${error instanceof Error ? error.message : String(error)}\n`)
@@ -485,6 +659,7 @@ function registerIpc(): void {
     const importSummary = await service.importAuthJsonFromPaths(filePaths)
     await service.refreshMany(importSummary.accountIds)
     resetNotifier.checkNow()
+    void runPostRefreshAutomation()
     return { ...getAccountsListAndCache(), importSummary }
   })
 
@@ -506,6 +681,7 @@ function registerIpc(): void {
 
   ipcMain.handle('accounts:switch', async (_e, accountId: string, options?: { restart?: boolean }) => {
     const result = await performSwitchAccount(accountId, Boolean(options?.restart))
+    if (result.success) lastFailedAutoSwitchKey = null
     const list = getAccountsListAndCache()
     return { ...result, ...list }
   })
@@ -513,12 +689,14 @@ function registerIpc(): void {
   ipcMain.handle('accounts:refreshOne', async (_e, accountId: string) => {
     await service.refreshOne(accountId)
     resetNotifier.checkNow()
+    void runPostRefreshAutomation()
     return getAccountsListAndCache()
   })
 
   ipcMain.handle('accounts:refreshAll', async () => {
     await service.refreshAll()
     resetNotifier.checkNow()
+    void runPostRefreshAutomation()
     return getAccountsListAndCache()
   })
 
@@ -544,6 +722,7 @@ function registerIpc(): void {
   ipcMain.handle('accounts:importLive', async () => {
     await service.importLive()
     resetNotifier.checkNow()
+    void runPostRefreshAutomation()
     return getAccountsListAndCache()
   })
 
@@ -560,13 +739,18 @@ function registerIpc(): void {
   ipcMain.handle('accounts:delete', (_e, accountId: string) => {
     const deleted = service.deleteAccount(accountId)
     if (!deleted) throw new Error(mainText('未找到账号'))
+    removeAutoWarmupAccount(accountId)
+    lastFailedAutoSwitchKey = null
     return getAccountsListAndCache()
   })
 
   ipcMain.handle('settings:getLocale', () => getLocale())
 
   ipcMain.handle('settings:setLocale', (_e, locale: unknown) => {
-    if (isUiLocale(locale)) setLocale(locale)
+    if (isUiLocale(locale)) {
+      setLocale(locale)
+      updateTrayLocale()
+    }
     return getLocale()
   })
 
@@ -600,6 +784,24 @@ function registerIpc(): void {
     const input = patch && typeof patch === 'object' ? (patch as Partial<ResetNotificationSettings>) : {}
     const next = setResetNotifySettings(input)
     resetNotifier.checkNow()
+    return next
+  })
+
+  ipcMain.handle('settings:getAutoSwitch', () => getAutoSwitchSettings())
+
+  ipcMain.handle('settings:setAutoSwitch', (_e, patch: unknown) => {
+    const input = patch && typeof patch === 'object' ? (patch as Partial<AutoSwitchSettings>) : {}
+    const next = setAutoSwitchSettings(input)
+    lastFailedAutoSwitchKey = null
+    if (next.enabled) void maybeAutoSwitchAccount()
+    return next
+  })
+
+  ipcMain.handle('settings:getAutoWarmup', () => getAutoWarmupSettings())
+
+  ipcMain.handle('settings:setAutoWarmup', (_e, enabled: unknown) => {
+    const next = setAutoWarmupEnabled(Boolean(enabled))
+    if (next.enabled) void maybeAutoWarmupFiveHour()
     return next
   })
 

@@ -96,10 +96,10 @@ export const Toolbar = memo(function Toolbar({
 }) {
   const filterOptions: AnimatedSelectOption<QuotaFilterValue>[] = useMemo(
     () => [
-      { value: 'all', label: t(`全部（${filterCounts.all}）`) },
-      { value: 'available', label: t(`可用（${filterCounts.available}）`) },
-      { value: 'empty', label: t(`无额度（${filterCounts.empty}）`) },
-      { value: 'blocked', label: t(`封禁（${filterCounts.blocked}）`) }
+      { value: 'all', label: t(`全部 ${filterCounts.all}`) },
+      { value: 'available', label: t(`可用 ${filterCounts.available}`) },
+      { value: 'empty', label: t(`无额度 ${filterCounts.empty}`) },
+      { value: 'blocked', label: t(`封禁 ${filterCounts.blocked}`) }
     ],
     [filterCounts.all, filterCounts.available, filterCounts.empty, filterCounts.blocked, t]
   )
@@ -108,27 +108,27 @@ export const Toolbar = memo(function Toolbar({
     <header className="toolbar">
       <div className="toolbar-left">
         <span className="toolbar-title">{t('Codex 切号器')}</span>
-        <nav className="view-tabs" aria-label={t('页面切换')}>
+        <nav className="view-tabs" aria-label={t('页面')}>
           <button
             type="button"
             className={`view-tab${activePage === 'accounts' ? ' is-active' : ''}`}
             onClick={() => onChangePage('accounts')}
           >
-            {t('账号列表')}
+            {t('账号')}
           </button>
           <button
             type="button"
             className={`view-tab${activePage === 'resets' ? ' is-active' : ''}`}
             onClick={() => onChangePage('resets')}
           >
-            <span>{t('即将重置')}</span>
+            <span>{t('待重置')}</span>
             {resetSoonCount > 0 ? <span className="view-tab-count">{resetSoonCount}</span> : null}
           </button>
         </nav>
         {activePage === 'accounts' ? (
           <AnimatedSelect
             className="animated-select-filter"
-            ariaLabel={t('额度筛选')}
+            ariaLabel={t('筛选')}
             value={quotaFilter}
             options={filterOptions}
             onChange={onChangeFilter}
@@ -136,32 +136,32 @@ export const Toolbar = memo(function Toolbar({
         ) : null}
       </div>
       <div className="toolbar-actions">
-        <button type="button" className="btn btn-toolbar" onClick={onAdd} title={t('添加账号')} aria-label={t('添加账号')}>
+        <button type="button" className="btn btn-toolbar" onClick={onAdd} title={t('添加')} aria-label={t('添加')}>
           <ToolbarIcon kind="add" />
-          <span className="btn-label">{t('添加账号')}</span>
+          <span className="btn-label">{t('添加')}</span>
         </button>
-        <button type="button" className="btn btn-toolbar" onClick={onRefreshAll} disabled={busy} title={t('刷新全部')} aria-label={t('刷新全部')}>
+        <button type="button" className="btn btn-toolbar" onClick={onRefreshAll} disabled={busy} title={t('刷新')} aria-label={t('刷新')}>
           <ToolbarIcon kind="refresh" />
-          <span className="btn-label">{t('刷新全部')}</span>
+          <span className="btn-label">{t('刷新')}</span>
         </button>
-        <button type="button" className="btn btn-toolbar btn-sync" onClick={onImportLive} disabled={busy} title={t('汇入当前 Live auth.json，并刷新全部额度')} aria-label={t('汇入 Live')}>
+        <button type="button" className="btn btn-toolbar btn-sync" onClick={onImportLive} disabled={busy} title={t('汇入 Live')} aria-label={t('汇入')}>
           <ToolbarIcon kind="import" />
-          <span className="btn-label">{t('汇入 Live')}</span>
+          <span className="btn-label">{t('汇入')}</span>
         </button>
-        <button type="button" className="btn btn-toolbar" onClick={onWarmup} title={t('一键预热')} aria-label={t('一键预热')}>
+        <button type="button" className="btn btn-toolbar" onClick={onWarmup} title={t('预热')} aria-label={t('预热')}>
           <ToolbarIcon kind="warmup" />
-          <span className="btn-label">{t('一键预热')}</span>
+          <span className="btn-label">{t('预热')}</span>
         </button>
-        <button type="button" className="btn btn-toolbar" onClick={onCopyAgentPrompt} title={t('複製提示詞')} aria-label={t('複製提示詞')}>
+        <button type="button" className="btn btn-toolbar" onClick={onCopyAgentPrompt} title={t('复制提示词')} aria-label={t('提示词')}>
           <ToolbarIcon kind="copy" />
-          <span className="btn-label">{t('複製提示詞')}</span>
+          <span className="btn-label">{t('提示词')}</span>
         </button>
         <button
           type="button"
           className="btn btn-toolbar btn-settings"
           onClick={onOpenSettings}
-          title={t('打开设置（主题/语言/Proxy/JSON 备份）')}
-          aria-label={t('打开设置')}
+          title={t('设置')}
+          aria-label={t('设置')}
         >
           <ToolbarIcon kind="settings" />
           <span className="btn-label">{t('设置')}</span>

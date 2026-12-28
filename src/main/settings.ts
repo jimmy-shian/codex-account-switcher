@@ -4,7 +4,23 @@ import path from 'path'
 import { app } from 'electron'
 import { isUiLocale, localize, type UiLocale } from '@shared/i18n'
 import { isThemeMode, type ThemeMode } from '@shared/theme'
-import { isQuotaViewMode, type CodexTerminal, type QuotaViewMode, type ResetNotificationSettings } from '@shared/types'
+import {
+  isQuotaViewMode,
+  type AutoSwitchSettings,
+  type AutoWarmupSettings,
+  type CodexTerminal,
+  type QuotaViewMode,
+  type ResetNotificationSettings
+} from '@shared/types'
+import {
+  DEFAULT_AUTO_WARMUP_SETTINGS,
+  normalizeAutoWarmupLastResetAt,
+  normalizeAutoWarmupSettings
+} from '@shared/auto-warmup'
+import {
+  DEFAULT_AUTO_SWITCH_SETTINGS,
+  normalizeAutoSwitchSettings
+} from '@shared/auto-switch'
 import {
   DEFAULT_RESET_NOTIFY_SETTINGS,
   normalizeResetNotifySettings
@@ -29,6 +45,10 @@ interface SettingsFile {
   codexStopGraceMs?: number
   resetNotifyEnabled?: boolean
   resetNotifyThresholdsMins?: number[]
+  autoSwitchEnabled?: boolean
+  autoSwitchIncludeFree?: boolean
+  autoWarmup5hEnabled?: boolean
+  autoWarmupLastResetAt?: Record<string, number>
 }
 
 const DEFAULT_LOCALE: UiLocale = 'zh-CN'
@@ -79,6 +99,19 @@ function writeSettings(patch: Partial<SettingsFile>): void {
             enabled: true,
             thresholdsMins: current.resetNotifyThresholdsMins
           }).thresholdsMins,
+    autoSwitchEnabled:
+      typeof current.autoSwitchEnabled === 'boolean'
+        ? current.autoSwitchEnabled
+        : DEFAULT_AUTO_SWITCH_SETTINGS.enabled,
+    autoSwitchIncludeFree:
+      typeof current.autoSwitchIncludeFree === 'boolean'
+        ? current.autoSwitchIncludeFree
+        : DEFAULT_AUTO_SWITCH_SETTINGS.includeFree,
+    autoWarmup5hEnabled:
+      typeof current.autoWarmup5hEnabled === 'boolean'
+        ? current.autoWarmup5hEnabled
+        : DEFAULT_AUTO_WARMUP_SETTINGS.enabled,
+    autoWarmupLastResetAt: normalizeAutoWarmupLastResetAt(current.autoWarmupLastResetAt),
     ...patch
   }
   try {
@@ -225,6 +258,69 @@ export function setResetNotifySettings(patch: Partial<ResetNotificationSettings>
     resetNotifyThresholdsMins: next.thresholdsMins
   })
   return next
+}
+
+export function getAutoSwitchSettings(): AutoSwitchSettings {
+  const parsed = readSettings()
+  return normalizeAutoSwitchSettings({
+    enabled: parsed.autoSwitchEnabled,
+    includeFree: parsed.autoSwitchIncludeFree
+  })
+}
+
+export function setAutoSwitchSettings(patch: Partial<AutoSwitchSettings>): AutoSwitchSettings {
+  const current = getAutoSwitchSettings()
+  const next = normalizeAutoSwitchSettings({
+    enabled: patch.enabled ?? current.enabled,
+    includeFree: patch.includeFree ?? current.includeFree
+  })
+  writeSettings({
+    autoSwitchEnabled: next.enabled,
+    autoSwitchIncludeFree: next.includeFree
+  })
+  return next
+}
+
+export function getAutoWarmupSettings(): AutoWarmupSettings {
+  const parsed = readSettings()
+  return normalizeAutoWarmupSettings({
+    enabled: parsed.autoWarmup5hEnabled,
+    lastResetAt: parsed.autoWarmupLastResetAt
+  })
+}
+
+export function setAutoWarmupEnabled(enabled: boolean): AutoWarmupSettings {
+  const current = getAutoWarmupSettings()
+  const next: AutoWarmupSettings = {
+    enabled: typeof enabled === 'boolean' ? enabled : current.enabled,
+    lastResetAt: current.lastResetAt
+  }
+  writeSettings({
+    autoWarmup5hEnabled: next.enabled,
+    autoWarmupLastResetAt: next.lastResetAt
+  })
+  return next
+}
+
+export function markAutoWarmupResetHandled(accountId: string, resetsAt: number): void {
+  if (!accountId || !Number.isFinite(resetsAt) || resetsAt <= 0) return
+  const current = getAutoWarmupSettings()
+  const normalized = Math.floor(resetsAt > 1e12 ? resetsAt / 1000 : resetsAt)
+  if ((current.lastResetAt[accountId] ?? 0) >= normalized) return
+  writeSettings({
+    autoWarmupLastResetAt: {
+      ...current.lastResetAt,
+      [accountId]: normalized
+    }
+  })
+}
+
+export function removeAutoWarmupAccount(accountId: string): void {
+  const current = getAutoWarmupSettings()
+  if (!(accountId in current.lastResetAt)) return
+  const next = { ...current.lastResetAt }
+  delete next[accountId]
+  writeSettings({ autoWarmupLastResetAt: next })
 }
 
 /** main process 直接顯示的文案（視窗標題、系統對話框）走這裡 */
