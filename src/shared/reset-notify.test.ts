@@ -4,7 +4,9 @@ import {
   buildResetSoonItems,
   buildTrayResetEntries,
   collectDueResetNotices,
+  collectMergedResetNotices,
   formatCountdownPrecise,
+  formatMergedResetNoticeMessage,
   formatResetNoticeMessage,
   normalizeResetNotifySettings
 } from './reset-notify'
@@ -187,5 +189,77 @@ describe('reset-notify', () => {
     expect(entries[1]).toMatchObject({ accountId: 'team-1', isActive: false })
     expect(entries[1].label).toContain('TEAM Nkust-shian')
     expect(entries[1].label).toContain('已用完')
+  })
+
+  it('merges reset notices within a 15-minute window into one grouped notification', () => {
+    const accounts = [
+      makeAccount('a', 'a@test.com', {
+        lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
+          primary: { usedPercent: 50, resetsAt: now + 14 * 60, windowDurationMins: 300 },
+          secondary: null,
+          credits: null,
+          planType: 'team',
+          refreshedAt: ''
+        }
+      }),
+      makeAccount('b', 'b@test.com', {
+        lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
+          primary: { usedPercent: 40, resetsAt: now + 20 * 60, windowDurationMins: 300 },
+          secondary: null,
+          credits: null,
+          planType: 'team',
+          refreshedAt: ''
+        }
+      }),
+      makeAccount('c', 'c@test.com', {
+        lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
+          primary: { usedPercent: 30, resetsAt: now + 26 * 60, windowDurationMins: 300 },
+          secondary: null,
+          credits: null,
+          planType: 'plus',
+          refreshedAt: ''
+        }
+      }),
+      makeAccount('d', 'd@test.com', {
+        lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
+          primary: { usedPercent: 20, resetsAt: now + 28 * 60, windowDurationMins: 300 },
+          secondary: null,
+          credits: null,
+          planType: 'plus',
+          refreshedAt: ''
+        }
+      }),
+      makeAccount('far', 'far@test.com', {
+        lastQuotaSnapshot: {
+          limitId: 'codex',
+          limitName: null,
+          primary: { usedPercent: 10, resetsAt: now + 45 * 60, windowDurationMins: 300 },
+          secondary: null,
+          credits: null,
+          planType: 'plus',
+          refreshedAt: ''
+        }
+      })
+    ]
+    const settings = { enabled: true, thresholdsMins: [15] }
+    const sent = new Set<string>()
+    const merged = collectMergedResetNotices(accounts, settings, sent, now, 'zh-TW')
+    expect(merged.map((item) => item.accountId)).toEqual(['a', 'b', 'c', 'd'])
+
+    const msg = formatMergedResetNoticeMessage(merged, now, 'zh-TW')
+    expect(msg.title).toBe('4個帳號額度即將重設')
+    expect(msg.body.split('\n')).toHaveLength(4)
+    expect(msg.body).toContain('等 4 個')
+
+    for (const event of merged) sent.add(event.key)
+    expect(collectMergedResetNotices(accounts, settings, sent, now + 6 * 60, 'zh-TW')).toEqual([])
   })
 })

@@ -35,6 +35,7 @@ import {
   markAutoWarmupResetHandled,
   removeAutoWarmupAccount,
   setAutoSwitchSettings,
+  setAutoWarmupCooldown,
   setAutoWarmupEnabled,
   setCodexExePath,
   setCodexTerminal,
@@ -46,7 +47,12 @@ import {
   setTheme
 } from './settings'
 import { isAccountQuotaExhausted, isAutoSwitchSourcePlan, pickNearestAvailableAccount } from '@shared/auto-switch'
-import { collectDueFiveHourWarmupAccounts, isFiveHourResetDue } from '@shared/auto-warmup'
+import {
+  AUTO_WARMUP_FAILURE_COOLDOWN_SEC,
+  AUTO_WARMUP_SUCCESS_COOLDOWN_SEC,
+  collectDueFiveHourWarmupAccounts,
+  getFiveHourWarmupReason
+} from '@shared/auto-warmup'
 import { isUiLocale } from '@shared/i18n'
 import { planBadgeText } from '@shared/quota-summary'
 import { isThemeMode } from '@shared/theme'
@@ -202,23 +208,40 @@ async function maybeAutoWarmupFiveHour(nowSec = Math.floor(Date.now() / 1000)): 
   try {
     for (const item of due) {
       if (!getAutoWarmupSettings().enabled || service.isLoginInProgress() || codexActions.isBusy()) break
-      let currentResetTs = item.resetsAt
+      const attemptNowSec = Math.floor(Date.now() / 1000)
       try {
         const refreshed = await service.refreshOne(item.account.id)
         const latestSettings = getAutoWarmupSettings()
         if (!latestSettings.enabled || service.isLoginInProgress() || codexActions.isBusy()) break
-        const stillDue = isFiveHourResetDue(refreshed, latestSettings.lastResetAt, Math.floor(Date.now() / 1000))
-        if (stillDue == null) {
-          markAutoWarmupResetHandled(item.account.id, currentResetTs)
+        const checkNowSec = Math.floor(Date.now() / 1000)
+        const stillNeeded = getFiveHourWarmupReason(refreshed, latestSettings, checkNowSec)
+        if (!stillNeeded) {
+          if (item.resetsAt != null && item.reason === 'expired') {
+            markAutoWarmupResetHandled(item.account.id, item.resetsAt)
+          }
           continue
         }
-        currentResetTs = Math.max(currentResetTs, stillDue)
-        markAutoWarmupResetHandled(item.account.id, currentResetTs)
+        if (stillNeeded.reason === 'expired' && stillNeeded.resetsAt != null) {
+          markAutoWarmupResetHandled(item.account.id, stillNeeded.resetsAt)
+        } else if (item.reason === 'expired' && item.resetsAt != null) {
+          markAutoWarmupResetHandled(item.account.id, item.resetsAt)
+        }
+        setAutoWarmupCooldown(item.account.id, checkNowSec + AUTO_WARMUP_FAILURE_COOLDOWN_SEC)
         const result = await service.warmupOne(item.account.id)
-        if (result.mode === 'warmed') warmed += 1
-        else failed += 1
+        const doneSec = Math.floor(Date.now() / 1000)
+        if (result.mode === 'warmed') {
+          setAutoWarmupCooldown(item.account.id, doneSec + AUTO_WARMUP_SUCCESS_COOLDOWN_SEC)
+          warmed += 1
+        } else {
+          setAutoWarmupCooldown(item.account.id, doneSec + AUTO_WARMUP_FAILURE_COOLDOWN_SEC)
+          failed += 1
+        }
       } catch {
-        markAutoWarmupResetHandled(item.account.id, currentResetTs)
+        const failSec = Math.floor(Date.now() / 1000)
+        if (item.reason === 'expired' && item.resetsAt != null) {
+          markAutoWarmupResetHandled(item.account.id, item.resetsAt)
+        }
+        setAutoWarmupCooldown(item.account.id, Math.max(attemptNowSec, failSec) + AUTO_WARMUP_FAILURE_COOLDOWN_SEC)
         failed += 1
       }
     }
@@ -707,6 +730,9 @@ function registerIpc(): void {
 
   ipcMain.handle('accounts:warmupOne', async (_e, accountId: string) => {
     const result = await service.warmupOne(accountId)
+    if (result.mode === 'warmed') {
+      setAutoWarmupCooldown(accountId, Math.floor(Date.now() / 1000) + AUTO_WARMUP_SUCCESS_COOLDOWN_SEC)
+    }
     return {
       ...getAccountsListAndCache(),
       warmupMode: result.mode,

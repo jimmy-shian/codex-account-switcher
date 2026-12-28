@@ -1,13 +1,11 @@
 import { Notification } from 'electron'
 import type { SavedAccount } from '@shared/types'
-import { localize, type UiLocale } from '@shared/i18n'
-import { collectDueResetNotices, formatResetNoticeMessage } from '@shared/reset-notify'
+import { collectMergedResetNotices, formatMergedResetNoticeMessage } from '@shared/reset-notify'
 import { getLocale, getResetNotifySettings } from './settings'
 import { resolveAppIcon } from './tray'
 
 const CHECK_INTERVAL_MS = 30_000
 const INITIAL_CHECK_DELAY_MS = 3_000
-const MAX_INDIVIDUAL_NOTICES = 3
 
 export interface ResetNotifierOptions {
   listAccounts: () => SavedAccount[]
@@ -82,28 +80,18 @@ export class ResetNotifier {
   checkNow(nowSec = Math.floor(Date.now() / 1000)): number {
     this.pruneExpiredKeys(nowSec)
     const settings = getResetNotifySettings()
-    const locale: UiLocale = getLocale()
+    const locale = getLocale()
     const sentSet = new Set(this.sentKeys.keys())
-    const due = collectDueResetNotices(this.options.listAccounts(), settings, sentSet, nowSec, locale)
+    const due = collectMergedResetNotices(this.options.listAccounts(), settings, sentSet, nowSec, locale)
     if (due.length === 0) return 0
 
     for (const event of due) {
       this.sentKeys.set(event.key, event.resetsAt)
     }
 
-    if (due.length > MAX_INDIVIDUAL_NOTICES) {
-      const first = formatResetNoticeMessage(due[0], nowSec, locale)
-      const title = `${due.length}${localize('个账号额度即将重置', locale)}`
-      this.emitSystemNotification(title, first.body)
-      this.options.onForegroundNotice(`${title} · ${first.body}`)
-      return due.length
-    }
-
-    for (const event of due) {
-      const msg = formatResetNoticeMessage(event, nowSec, locale)
-      this.emitSystemNotification(msg.title, msg.body)
-      this.options.onForegroundNotice(`${msg.title} · ${msg.body}`)
-    }
+    const msg = formatMergedResetNoticeMessage(due, nowSec, locale)
+    this.emitSystemNotification(msg.title, msg.body)
+    this.options.onForegroundNotice(`${msg.title} · ${msg.body.replace(/\n/g, ' / ')}`)
     return due.length
   }
 }

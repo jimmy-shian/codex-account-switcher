@@ -1,12 +1,15 @@
-import { getQuotaDisplayWindows } from './quota-summary'
-import type { AutoWarmupSettings, SavedAccount } from './types'
+import { getQuotaDisplayWindows, getQuotaWindowDisplayMode } from './quota-summary'
+import type { AutoWarmupSettings, QuotaWindow, SavedAccount } from './types'
 
 export const DEFAULT_AUTO_WARMUP_SETTINGS: AutoWarmupSettings = {
   enabled: true,
-  lastResetAt: {}
+  lastResetAt: {},
+  cooldownUntil: {}
 }
 
 export const AUTO_WARMUP_MAX_STALE_SEC = 6 * 3600
+export const AUTO_WARMUP_SUCCESS_COOLDOWN_SEC = 5 * 3600
+export const AUTO_WARMUP_FAILURE_COOLDOWN_SEC = 30 * 60
 
 function normalizeTs(ts: unknown): number | null {
   if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return null
@@ -29,13 +32,15 @@ export function normalizeAutoWarmupSettings(value: unknown): AutoWarmupSettings 
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return {
       enabled: DEFAULT_AUTO_WARMUP_SETTINGS.enabled,
-      lastResetAt: {}
+      lastResetAt: {},
+      cooldownUntil: {}
     }
   }
-  const obj = value as { enabled?: unknown; lastResetAt?: unknown }
+  const obj = value as { enabled?: unknown; lastResetAt?: unknown; cooldownUntil?: unknown }
   return {
     enabled: typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_AUTO_WARMUP_SETTINGS.enabled,
-    lastResetAt: normalizeAutoWarmupLastResetAt(obj.lastResetAt)
+    lastResetAt: normalizeAutoWarmupLastResetAt(obj.lastResetAt),
+    cooldownUntil: normalizeAutoWarmupLastResetAt(obj.cooldownUntil)
   }
 }
 
@@ -43,30 +48,64 @@ export function isAccountEligibleForAutoWarmup(status: SavedAccount['status']): 
   return status !== 'unauthorized' && status !== 'snapshot_corrupt' && status !== 'app_server_failed'
 }
 
+export type FiveHourWarmupReason = 'expired' | 'unused'
+
 export interface DueFiveHourWarmup {
   account: SavedAccount
-  resetsAt: number
+  resetsAt: number | null
+  reason: FiveHourWarmupReason
+}
+
+function getRawFiveHourWindow(account: SavedAccount): QuotaWindow | null {
+  const q = account.lastQuotaSnapshot
+  if (!q) return null
+  const mode = getQuotaWindowDisplayMode(q)
+  if (mode === 'primary-only' || mode === 'dual') return q.primary
+  return null
 }
 
 export function getFiveHourResetTs(account: SavedAccount): number | null {
+  const raw = getRawFiveHourWindow(account)
+  if (!raw) return null
+  return normalizeTs(raw.resetsAt)
+}
+
+export function getFiveHourWarmupReason(
+  account: SavedAccount,
+  settings: Pick<AutoWarmupSettings, 'lastResetAt' | 'cooldownUntil'>,
+  nowSec: number,
+  maxStaleSec = AUTO_WARMUP_MAX_STALE_SEC
+): { reason: FiveHourWarmupReason; resetsAt: number | null } | null {
+  if (!isAccountEligibleForAutoWarmup(account.status)) return null
+  const rawFiveHour = getRawFiveHourWindow(account)
+  if (!rawFiveHour) return null
   const display = getQuotaDisplayWindows(account.lastQuotaSnapshot, 'zh-CN')
-  if (!display.fiveHour.provided) return null
-  return normalizeTs(display.fiveHour.resetsAt)
+  if (display.sevenDay.provided && display.sevenDay.remaining != null && display.sevenDay.remaining <= 0) {
+    return null
+  }
+  const resetsAt = normalizeTs(rawFiveHour.resetsAt)
+  if (resetsAt != null && resetsAt <= nowSec) {
+    if (nowSec - resetsAt > maxStaleSec) return null
+    if ((settings.lastResetAt[account.id] ?? 0) >= resetsAt) return null
+    return { reason: 'expired', resetsAt }
+  }
+  if (rawFiveHour.usedPercent === 0) {
+    if ((settings.cooldownUntil[account.id] ?? 0) > nowSec) return null
+    return { reason: 'unused', resetsAt }
+  }
+  return null
 }
 
 export function isFiveHourResetDue(
   account: SavedAccount,
   lastResetAt: Record<string, number>,
   nowSec: number,
-  maxStaleSec = AUTO_WARMUP_MAX_STALE_SEC
+  maxStaleSec = AUTO_WARMUP_MAX_STALE_SEC,
+  cooldownUntil: Record<string, number> = {}
 ): number | null {
-  if (!isAccountEligibleForAutoWarmup(account.status)) return null
-  const resetsAt = getFiveHourResetTs(account)
-  if (resetsAt == null) return null
-  if (resetsAt > nowSec) return null
-  if (nowSec - resetsAt > maxStaleSec) return null
-  if ((lastResetAt[account.id] ?? 0) >= resetsAt) return null
-  return resetsAt
+  const hit = getFiveHourWarmupReason(account, { lastResetAt, cooldownUntil }, nowSec, maxStaleSec)
+  if (!hit) return null
+  return hit.resetsAt ?? nowSec
 }
 
 export function collectDueFiveHourWarmupAccounts(
@@ -78,9 +117,14 @@ export function collectDueFiveHourWarmupAccounts(
   if (!settings.enabled) return []
   const due: DueFiveHourWarmup[] = []
   for (const account of accounts) {
-    const resetsAt = isFiveHourResetDue(account, settings.lastResetAt, nowSec, maxStaleSec)
-    if (resetsAt == null) continue
-    due.push({ account, resetsAt })
+    const hit = getFiveHourWarmupReason(account, settings, nowSec, maxStaleSec)
+    if (!hit) continue
+    due.push({ account, resetsAt: hit.resetsAt, reason: hit.reason })
   }
-  return due.sort((a, b) => a.resetsAt - b.resetsAt || a.account.email.localeCompare(b.account.email))
+  return due.sort((a, b) => {
+    const ta = a.resetsAt ?? Number.MAX_SAFE_INTEGER
+    const tb = b.resetsAt ?? Number.MAX_SAFE_INTEGER
+    if (ta !== tb) return ta - tb
+    return a.account.email.localeCompare(b.account.email)
+  })
 }

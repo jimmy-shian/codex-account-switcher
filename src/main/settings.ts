@@ -49,6 +49,7 @@ interface SettingsFile {
   autoSwitchIncludeFree?: boolean
   autoWarmup5hEnabled?: boolean
   autoWarmupLastResetAt?: Record<string, number>
+  autoWarmupCooldownUntil?: Record<string, number>
 }
 
 const DEFAULT_LOCALE: UiLocale = 'zh-CN'
@@ -112,6 +113,7 @@ function writeSettings(patch: Partial<SettingsFile>): void {
         ? current.autoWarmup5hEnabled
         : DEFAULT_AUTO_WARMUP_SETTINGS.enabled,
     autoWarmupLastResetAt: normalizeAutoWarmupLastResetAt(current.autoWarmupLastResetAt),
+    autoWarmupCooldownUntil: normalizeAutoWarmupLastResetAt(current.autoWarmupCooldownUntil),
     ...patch
   }
   try {
@@ -285,7 +287,8 @@ export function getAutoWarmupSettings(): AutoWarmupSettings {
   const parsed = readSettings()
   return normalizeAutoWarmupSettings({
     enabled: parsed.autoWarmup5hEnabled,
-    lastResetAt: parsed.autoWarmupLastResetAt
+    lastResetAt: parsed.autoWarmupLastResetAt,
+    cooldownUntil: parsed.autoWarmupCooldownUntil
   })
 }
 
@@ -293,11 +296,13 @@ export function setAutoWarmupEnabled(enabled: boolean): AutoWarmupSettings {
   const current = getAutoWarmupSettings()
   const next: AutoWarmupSettings = {
     enabled: typeof enabled === 'boolean' ? enabled : current.enabled,
-    lastResetAt: current.lastResetAt
+    lastResetAt: current.lastResetAt,
+    cooldownUntil: current.cooldownUntil
   }
   writeSettings({
     autoWarmup5hEnabled: next.enabled,
-    autoWarmupLastResetAt: next.lastResetAt
+    autoWarmupLastResetAt: next.lastResetAt,
+    autoWarmupCooldownUntil: next.cooldownUntil
   })
   return next
 }
@@ -315,12 +320,31 @@ export function markAutoWarmupResetHandled(accountId: string, resetsAt: number):
   })
 }
 
+export function setAutoWarmupCooldown(accountId: string, cooldownUntilSec: number): void {
+  if (!accountId || !Number.isFinite(cooldownUntilSec) || cooldownUntilSec <= 0) return
+  const current = getAutoWarmupSettings()
+  const normalized = Math.floor(cooldownUntilSec > 1e12 ? cooldownUntilSec / 1000 : cooldownUntilSec)
+  writeSettings({
+    autoWarmupCooldownUntil: {
+      ...current.cooldownUntil,
+      [accountId]: normalized
+    }
+  })
+}
+
 export function removeAutoWarmupAccount(accountId: string): void {
   const current = getAutoWarmupSettings()
-  if (!(accountId in current.lastResetAt)) return
-  const next = { ...current.lastResetAt }
-  delete next[accountId]
-  writeSettings({ autoWarmupLastResetAt: next })
+  const hasReset = accountId in current.lastResetAt
+  const hasCooldown = accountId in current.cooldownUntil
+  if (!hasReset && !hasCooldown) return
+  const nextReset = { ...current.lastResetAt }
+  const nextCooldown = { ...current.cooldownUntil }
+  delete nextReset[accountId]
+  delete nextCooldown[accountId]
+  writeSettings({
+    autoWarmupLastResetAt: nextReset,
+    autoWarmupCooldownUntil: nextCooldown
+  })
 }
 
 /** main process 直接顯示的文案（視窗標題、系統對話框）走這裡 */

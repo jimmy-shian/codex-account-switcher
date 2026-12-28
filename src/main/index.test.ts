@@ -26,11 +26,14 @@ const mocks = vi.hoisted(() => ({
     message: 'ok'
   })),
   autoSwitchSettings: { enabled: false, includeFree: false },
-  autoWarmupSettings: { enabled: true, lastResetAt: {} as Record<string, number> },
+  autoWarmupSettings: { enabled: true, lastResetAt: {} as Record<string, number>, cooldownUntil: {} as Record<string, number> },
   markAutoWarmupResetHandled: vi.fn((accountId: string, resetsAt: number) => {
     if ((mocks.autoWarmupSettings.lastResetAt[accountId] ?? 0) < resetsAt) {
       mocks.autoWarmupSettings.lastResetAt[accountId] = resetsAt
     }
+  }),
+  setAutoWarmupCooldown: vi.fn((accountId: string, cooldownUntil: number) => {
+    mocks.autoWarmupSettings.cooldownUntil[accountId] = cooldownUntil
   })
 }))
 
@@ -90,6 +93,7 @@ vi.mock('./settings', () => ({
   getTheme: () => 'system',
   mainText: (text: string) => text,
   markAutoWarmupResetHandled: mocks.markAutoWarmupResetHandled,
+  setAutoWarmupCooldown: mocks.setAutoWarmupCooldown,
   removeAutoWarmupAccount: vi.fn(),
   setAutoSwitchSettings: vi.fn((patch: { enabled?: boolean; includeFree?: boolean }) => ({
     ...mocks.autoSwitchSettings,
@@ -130,6 +134,7 @@ describe('main process lifecycle', () => {
     mocks.autoSwitchSettings.includeFree = false
     mocks.autoWarmupSettings.enabled = true
     mocks.autoWarmupSettings.lastResetAt = {}
+    mocks.autoWarmupSettings.cooldownUntil = {}
     mocks.windows.length = 0
     originalExitListeners = process.listeners('exit')
     vi.stubEnv('CODEX_DEBUG_REFRESH_ALL', '')
@@ -330,6 +335,49 @@ describe('main process lifecycle', () => {
     expect(mocks.warmupOne).toHaveBeenCalledWith('plus-due')
     expect(mocks.autoWarmupSettings.lastResetAt['plus-due']).toBe(dueResetTs)
     expect(mocks.autoWarmupSettings.lastResetAt['team-moved']).toBe(dueResetTs)
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(mocks.warmupOne).toHaveBeenCalledTimes(1)
+  })
+
+  it('auto-warms idle accounts whose refreshed 5h resetsAt floats to now + 300m', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const dueResetTs = now - 30
+    const dueAccount = {
+      id: 'team-float',
+      email: 'float@test.com',
+      planType: 'team',
+      status: 'ok',
+      lastQuotaSnapshot: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 0, resetsAt: dueResetTs, windowDurationMins: 300 },
+        secondary: { usedPercent: 16, resetsAt: now + 86400, windowDurationMins: 10080 },
+        credits: null,
+        planType: 'team',
+        refreshedAt: new Date((now - 60) * 1000).toISOString()
+      }
+    }
+    mocks.refreshAutomatically.mockResolvedValue(true)
+    mocks.listAccounts.mockReturnValue({
+      accounts: [dueAccount],
+      activeAccountId: null,
+      liveAuthPresent: false
+    })
+    mocks.refreshOne.mockImplementation(async () => ({
+      ...dueAccount,
+      lastQuotaSnapshot: {
+        ...dueAccount.lastQuotaSnapshot,
+        primary: { usedPercent: 0, resetsAt: now + 18000, windowDurationMins: 300 },
+        refreshedAt: new Date(now * 1000).toISOString()
+      }
+    }))
+
+    await boot()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(mocks.warmupOne).toHaveBeenCalledTimes(1)
+    expect(mocks.warmupOne).toHaveBeenCalledWith('team-float')
+    expect(mocks.autoWarmupSettings.cooldownUntil['team-float']).toBeGreaterThan(now)
 
     await vi.advanceTimersByTimeAsync(30_000)
     expect(mocks.warmupOne).toHaveBeenCalledTimes(1)

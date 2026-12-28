@@ -15,6 +15,7 @@ import {
 
 export const AVAILABLE_RESET_NOTIFY_THRESHOLDS = [15, 60, 360, 1440] as const
 export const DEFAULT_RESET_NOTIFY_THRESHOLDS = [60, 360, 1440]
+export const RESET_NOTICE_MERGE_WINDOW_SEC = 15 * 60
 export const DEFAULT_RESET_NOTIFY_SETTINGS: ResetNotificationSettings = {
   enabled: true,
   thresholdsMins: [...DEFAULT_RESET_NOTIFY_THRESHOLDS]
@@ -247,6 +248,84 @@ export function collectDueResetNotices(
   }
 
   return events.sort((a, b) => a.resetsAt - b.resetsAt || a.email.localeCompare(b.email))
+}
+
+export function collectMergedResetNotices(
+  accounts: SavedAccount[],
+  settings: ResetNotificationSettings,
+  sentKeys: Set<string>,
+  nowSec: number,
+  locale: UiLocale,
+  mergeWindowSec = RESET_NOTICE_MERGE_WINDOW_SEC
+): ResetNoticeEvent[] {
+  const due = collectDueResetNotices(accounts, settings, sentKeys, nowSec, locale)
+  if (due.length === 0) return []
+  if (!settings.enabled) return []
+  const thresholds = normalizeResetNotifyThresholds(settings.thresholdsMins)
+  if (thresholds.length === 0) return []
+
+  const maxTriggerThresholdMins = Math.max(...due.map((event) => event.thresholdMins))
+  const maxTriggerResetsAt = Math.max(...due.map((event) => event.resetsAt))
+  const horizonSec = maxTriggerResetsAt + mergeWindowSec
+  const mergedMap = new Map<string, ResetNoticeEvent>()
+  for (const event of due) mergedMap.set(event.key, event)
+
+  for (const account of accounts) {
+    if (isUnavailableStatus(account.status)) continue
+    for (const item of collectAccountResetItems(account, null, locale, nowSec)) {
+      if (item.resetsAt > horizonSec) continue
+      const matchedThreshold = thresholds.find((mins) => item.remainingSec <= mins * 60 + mergeWindowSec)
+      if (matchedThreshold == null || matchedThreshold > maxTriggerThresholdMins) continue
+      const key = `${item.account.id}:${item.kind}:${item.sourceLabel}:${item.resetsAt}:${matchedThreshold}`
+      if (sentKeys.has(key) || mergedMap.has(key)) continue
+      mergedMap.set(key, {
+        key,
+        accountId: item.account.id,
+        email: item.account.email,
+        kind: item.kind,
+        sourceLabel: item.sourceLabel,
+        resetsAt: item.resetsAt,
+        remaining: item.remainingPercent,
+        creditCount: item.creditCount,
+        thresholdMins: matchedThreshold
+      })
+    }
+  }
+
+  return Array.from(mergedMap.values()).sort((a, b) => a.resetsAt - b.resetsAt || a.email.localeCompare(b.email))
+}
+
+export function formatMergedResetNoticeMessage(
+  events: ResetNoticeEvent[],
+  nowSec: number,
+  locale: UiLocale
+): { title: string; body: string } {
+  if (events.length === 1) {
+    return formatResetNoticeMessage(events[0], nowSec, locale)
+  }
+  const byAccount = new Map<string, ResetNoticeEvent>()
+  for (const event of events) {
+    const existing = byAccount.get(event.accountId)
+    if (!existing || event.resetsAt < existing.resetsAt) {
+      byAccount.set(event.accountId, event)
+    }
+  }
+  const picked = Array.from(byAccount.values()).sort(
+    (a, b) => a.resetsAt - b.resetsAt || a.email.localeCompare(b.email)
+  )
+  const accountCount = picked.length
+  const title =
+    accountCount === 1
+      ? localize('额度即将重置', locale)
+      : `${accountCount}${localize('个账号额度即将重置', locale)}`
+  const lines = picked.slice(0, 3).map((event) => formatResetNoticeMessage(event, nowSec, locale).body)
+  if (accountCount > 3) {
+    lines.push(`${localize('等', locale)} ${accountCount} ${localize('个', locale)}`)
+  }
+  return {
+    title,
+    body: lines.join('\n')
+  }
 }
 
 export function formatResetNoticeMessage(
