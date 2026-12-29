@@ -57,6 +57,8 @@ const USAGE_ENDPOINT_URL = 'https://chatgpt.com/backend-api/wham/usage'
 const RESET_CREDITS_ENDPOINT_URL = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits'
 const ACCOUNTS_CHECK_ENDPOINT_URL = 'https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27'
 const USAGE_FETCH_TIMEOUT_MS = 15000
+const AUX_FETCH_TIMEOUT_MS = 5000
+const WORKSPACE_DISCOVERY_COOLDOWN_MS = 10 * 60_000
 const DEFAULT_AUTH_ISSUER = 'https://auth.openai.com'
 const DEFAULT_AUTH_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
 const REFRESH_TOKEN_SCOPES = 'openid profile email'
@@ -901,7 +903,7 @@ async function fetchUsageSnapshotByAccessToken(accessToken: string, workspaceId?
 async function fetchAccountsCheckByAccessToken(accessToken: string): Promise<unknown | null> {
   const request = { headers: buildUsageRequestHeaders(accessToken, null) }
   try {
-    return await requestJson(ACCOUNTS_CHECK_ENDPOINT_URL, request, USAGE_FETCH_TIMEOUT_MS)
+    return await requestJson(ACCOUNTS_CHECK_ENDPOINT_URL, request, AUX_FETCH_TIMEOUT_MS)
   } catch {
     return null
   }
@@ -926,7 +928,7 @@ async function fetchResetCreditsByAccessToken(
   const request = { headers: buildUsageRequestHeaders(accessToken, workspaceId) }
   let raw: unknown
   try {
-    raw = await requestJson(RESET_CREDITS_ENDPOINT_URL, request, USAGE_FETCH_TIMEOUT_MS)
+    raw = await requestJson(RESET_CREDITS_ENDPOINT_URL, request, AUX_FETCH_TIMEOUT_MS)
   } catch {
     return null
   }
@@ -1036,6 +1038,8 @@ export class AccountService {
   private readonly warmups = new Map<string, Promise<WarmupOneResult>>()
   private batchWarmupInFlight: Promise<WarmupBatchResult> | null = null
   private readonly discoveringWorkspaces = new Set<string>()
+  private readonly workspaceDiscoveryInFlight = new Set<string>()
+  private readonly lastWorkspaceDiscoveryAt = new Map<string, number>()
   private activeWarmups = 0
 
   isLoginInProgress(): boolean {
@@ -1313,12 +1317,9 @@ export class AccountService {
     const snap = mapUsagePayloadToSnapshot(usageRaw, planType, null)
     if (!snap) return null
 
-    // 重置券明细：只读接口，失败不阻断额度刷新
-    const resetCredits = await fetchResetCreditsByAccessToken(
-      accessToken,
-      extractWorkspaceHeaderFromAuthContent(currentAuthContent, accessToken)
-    )
-    if (resetCredits) snap.resetCredits = resetCredits
+    if (account.lastQuotaSnapshot?.resetCredits) {
+      snap.resetCredits = account.lastQuotaSnapshot.resetCredits
+    }
 
     const patch: RefreshAccountPatch = {
       lastQuotaSnapshot: snap,
@@ -1332,8 +1333,46 @@ export class AccountService {
     else if (planType) patch.planType = planType
 
     const updated = this.patchStoredAccount(account.id, patch, account.encryptedAuthBlobRef)
-    await this.discoverRelatedWorkspaces(updated, currentAuthContent, accessToken, email ?? updated.email)
+    const shouldDiscover =
+      !this.workspaceDiscoveryInFlight.has(updated.id) &&
+      (updated.status !== 'ok' ||
+        account.status !== 'ok' ||
+        workspaceId !== account.workspaceId ||
+        Date.now() - (this.lastWorkspaceDiscoveryAt.get(updated.id) ?? 0) >= WORKSPACE_DISCOVERY_COOLDOWN_MS)
+    const wsHeader = extractWorkspaceHeaderFromAuthContent(currentAuthContent, accessToken)
+    const [resetCredits] = await Promise.all([
+      fetchResetCreditsByAccessToken(accessToken, wsHeader),
+      shouldDiscover
+        ? this.runWorkspaceDiscoveryGuarded(updated, currentAuthContent, accessToken, email ?? updated.email)
+        : Promise.resolve()
+    ])
+    if (resetCredits) {
+      const latest = loadStore().accounts.find((item) => item.id === updated.id)
+      if (latest && latest.encryptedAuthBlobRef === account.encryptedAuthBlobRef && latest.lastQuotaSnapshot) {
+        this.patchStoredAccount(
+          updated.id,
+          { lastQuotaSnapshot: { ...latest.lastQuotaSnapshot, resetCredits } },
+          account.encryptedAuthBlobRef
+        )
+      }
+    }
     return loadStore().accounts.find((item) => item.id === updated.id) ?? updated
+  }
+
+  private async runWorkspaceDiscoveryGuarded(
+    account: SavedAccount,
+    authContent: string,
+    accessToken: string,
+    fallbackEmail: string
+  ): Promise<void> {
+    if (this.workspaceDiscoveryInFlight.has(account.id)) return
+    this.workspaceDiscoveryInFlight.add(account.id)
+    try {
+      await this.discoverRelatedWorkspaces(account, authContent, accessToken, fallbackEmail)
+      this.lastWorkspaceDiscoveryAt.set(account.id, Date.now())
+    } finally {
+      this.workspaceDiscoveryInFlight.delete(account.id)
+    }
   }
 
   private async discoverRelatedWorkspaces(
@@ -2134,11 +2173,15 @@ export class AccountService {
   }
 
   async refreshAutomatically(): Promise<boolean> {
-    if (this.loginSession || this.refreshes.size > 0 || this.isWarmupInProgress()) return false
+    if (this.loginSession || this.isWarmupInProgress()) return false
     const { accounts, activeAccountId } = this.listAccounts()
-    const ids = accounts.filter((account) =>
-      account.id === activeAccountId || (account.status !== 'snapshot_corrupt' && account.status !== 'unauthorized')
-    ).map((account) => account.id)
+    const ids = accounts
+      .filter(
+        (account) =>
+          !this.refreshes.has(account.id) &&
+          (account.id === activeAccountId || (account.status !== 'snapshot_corrupt' && account.status !== 'unauthorized'))
+      )
+      .map((account) => account.id)
     if (ids.length === 0) return false
     await this.refreshMany(ids)
     return true
@@ -2753,6 +2796,7 @@ export class AccountService {
 
     store.accounts.splice(idx, 1)
     saveStore(store)
+    this.lastWorkspaceDiscoveryAt.clear()
     return true
   }
 }

@@ -104,6 +104,7 @@ export const AccountTable = memo(function AccountTable({
   locale,
   sortConfig,
   nowSec,
+  busy,
   t,
   onSort,
   onSwitch,
@@ -119,6 +120,7 @@ export const AccountTable = memo(function AccountTable({
   locale: UiLocale
   sortConfig: SortConfig | null
   nowSec: number
+  busy: boolean
   t: TFn
   onSort: (field: SortField) => void
   onSwitch: (id: string) => void
@@ -336,6 +338,7 @@ export const AccountTable = memo(function AccountTable({
                   <button
                     type="button"
                     className="btn btn-sm btn-ghost"
+                    disabled={busy}
                     onClick={() => onRefreshRow(a.id)}
                     title={t('刷新')}
                     aria-label={t('刷新')}

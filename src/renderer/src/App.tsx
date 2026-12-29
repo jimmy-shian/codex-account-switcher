@@ -404,7 +404,10 @@ export default function App() {
 
   const onRefreshAll = useCallback(async () => {
     const operationId = quota.enter({ mode: 'all' })
-    if (operationId == null) return
+    if (operationId == null) {
+      showToast(t(loginInProgress ? '已有登录正在进行' : '刷新中'))
+      return
+    }
     try {
       const r = await window.codexSwitcher.refreshAll()
       if (!quota.isActive(operationId)) return
@@ -415,7 +418,7 @@ export default function App() {
     } finally {
       quota.exit(operationId)
     }
-  }, [applyListState, quota, showError, showToast, t])
+  }, [applyListState, loginInProgress, quota, showError, showToast, t])
 
   /** 匯入目前 Live auth.json，再刷新全部額度 */
   const onImportLive = async () => {
@@ -530,7 +533,10 @@ export default function App() {
   const onRefreshRow = useCallback(
     async (id: string) => {
       const operationId = quota.enter({ mode: 'row', accountId: id })
-      if (operationId == null) return
+      if (operationId == null) {
+        showToast(t(loginInProgress ? '已有登录正在进行' : '刷新中'))
+        return
+      }
       try {
         const r = await window.codexSwitcher.refreshOne(id)
         if (!quota.isActive(operationId)) return
@@ -542,7 +548,7 @@ export default function App() {
         quota.exit(operationId)
       }
     },
-    [applyListState, quota, showError, showToast, t]
+    [applyListState, loginInProgress, quota, showError, showToast, t]
   )
 
   const onWarmupRow = async (id: string) => {
@@ -719,6 +725,7 @@ export default function App() {
             locale={locale}
             sortConfig={sortConfig}
             nowSec={nowSec}
+            busy={quota.ui.mode !== 'idle'}
             t={t}
             onSort={onSort}
             onSwitch={onSwitchCb}
