@@ -10,7 +10,7 @@ export const DEFAULT_AUTO_WARMUP_SETTINGS: AutoWarmupSettings = {
 
 export const AUTO_WARMUP_MAX_STALE_SEC = 6 * 3600
 export const AUTO_WARMUP_SUCCESS_COOLDOWN_SEC = 5 * 3600
-export const AUTO_WARMUP_FAILURE_COOLDOWN_SEC = 30 * 60
+export const AUTO_WARMUP_FAILURE_COOLDOWN_SEC = 60
 
 function normalizeTs(ts: unknown): number | null {
   if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return null
@@ -53,7 +53,7 @@ export function normalizeAutoWarmupSettings(value: unknown): AutoWarmupSettings 
 }
 
 export function isAccountEligibleForAutoWarmup(status: SavedAccount['status']): boolean {
-  return status !== 'unauthorized' && status !== 'snapshot_corrupt' && status !== 'app_server_failed'
+  return status !== 'unauthorized' && status !== 'snapshot_corrupt'
 }
 
 export type FiveHourWarmupReason = 'expired' | 'unused'

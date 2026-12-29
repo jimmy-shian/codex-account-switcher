@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
     quit = vi.fn()
   })(), { on: vi.fn() }),
   windows: [] as any[],
+  ipcHandlers: new Map<string, (...args: any[]) => any>(),
   createTray: vi.fn(),
   destroyTray: vi.fn(),
   updateTrayLocale: vi.fn(),
@@ -18,7 +19,9 @@ const mocks = vi.hoisted(() => ({
   listAccounts: vi.fn(() => ({ accounts: [] as any[], activeAccountId: null as string | null, liveAuthPresent: false })),
   switchAccount: vi.fn(async () => ({ success: true, activeAccountId: null as string | null, backupPath: null, warning: '' })),
   listCodexProcesses: vi.fn(async () => [] as any[]),
+  hasVisibleDesktopWindow: vi.fn(async () => false),
   restartCodex: vi.fn(async () => ({ launched: true, via: 'appx', exePath: '', workDir: '', pid: 1, message: '已重启 Codex', stopped: [], remaining: [] })),
+  stopCodexProcesses: vi.fn(async () => ({ stopped: [], remaining: [] })),
   refreshOne: vi.fn(async (id: string) => mocks.listAccounts().accounts.find((a: any) => a.id === id)),
   warmupOne: vi.fn(async (id: string) => ({
     account: mocks.listAccounts().accounts.find((a: any) => a.id === id),
@@ -65,7 +68,11 @@ vi.mock('electron', async () => {
       }
     },
     dialog: {},
-    ipcMain: { handle: vi.fn() },
+    ipcMain: {
+      handle: vi.fn((channel: string, handler: (...args: any[]) => any) => {
+        mocks.ipcHandlers.set(channel, handler)
+      })
+    },
     Menu: { setApplicationMenu: vi.fn() },
     Notification: Object.assign(
       class extends EventEmitter {
@@ -89,10 +96,17 @@ vi.mock('./account-service', () => ({
   }
 }))
 vi.mock('./codex-process', () => ({
+  hasVisibleDesktopWindow: mocks.hasVisibleDesktopWindow,
+  isDesktopCodexProcess: (p: { name: string; exePath?: string }) =>
+    p.name.toLowerCase() === 'chatgpt.exe' || /windowsapps[\\/]+openai\.codex/i.test(p.exePath ?? ''),
   listCodexProcesses: mocks.listCodexProcesses,
-  restartCodex: mocks.restartCodex
+  restartCodex: mocks.restartCodex,
+  stopCodexProcesses: mocks.stopCodexProcesses
 }))
-vi.mock('./paths', () => ({ invalidateCodexExeCache: vi.fn() }))
+vi.mock('./paths', () => ({
+  getCodexDir: () => process.cwd(),
+  invalidateCodexExeCache: vi.fn()
+}))
 vi.mock('./settings', () => ({
   getAutoSwitchSettings: () => mocks.autoSwitchSettings,
   getAutoWarmupSettings: () => mocks.autoWarmupSettings,
@@ -138,6 +152,7 @@ describe('main process lifecycle', () => {
     mocks.refreshAutomatically.mockResolvedValue(false)
     mocks.listAccounts.mockReturnValue({ accounts: [], activeAccountId: null, liveAuthPresent: false })
     mocks.listCodexProcesses.mockResolvedValue([])
+    mocks.hasVisibleDesktopWindow.mockResolvedValue(false)
     mocks.autoSwitchSettings.enabled = false
     mocks.autoSwitchSettings.includeFree = false
     mocks.autoWarmupSettings.enabled = true
@@ -145,6 +160,7 @@ describe('main process lifecycle', () => {
     mocks.autoWarmupSettings.cooldownUntil = {}
     mocks.autoWarmupSettings.lastWeeklyResetAt = {}
     mocks.windows.length = 0
+    mocks.ipcHandlers.clear()
     originalExitListeners = process.listeners('exit')
     vi.stubEnv('CODEX_DEBUG_REFRESH_ALL', '')
     vi.stubEnv('CODEX_DEBUG_WARMUP_ID', '')
@@ -227,7 +243,10 @@ describe('main process lifecycle', () => {
     mocks.autoSwitchSettings.enabled = true
     mocks.autoSwitchSettings.includeFree = false
     mocks.refreshAutomatically.mockResolvedValue(true)
-    mocks.listCodexProcesses.mockResolvedValue([{ pid: 42, name: 'codex.exe', exePath: 'codex.exe' }])
+    mocks.listCodexProcesses.mockResolvedValue([
+      { pid: 42, name: 'ChatGPT.exe', exePath: 'C:\\Program Files\\WindowsApps\\OpenAI.Codex\\app\\ChatGPT.exe' }
+    ])
+    mocks.hasVisibleDesktopWindow.mockResolvedValue(true)
     mocks.listAccounts.mockReturnValue({
       accounts: [
         {
@@ -284,6 +303,59 @@ describe('main process lifecycle', () => {
     await vi.advanceTimersByTimeAsync(1500)
     expect(mocks.switchAccount).toHaveBeenCalledWith('team-near', expect.any(Object))
     expect(mocks.restartCodex).toHaveBeenCalledOnce()
+  })
+
+  it('skips restarting Desktop App during auto-switch when no visible window is open', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    mocks.autoSwitchSettings.enabled = true
+    mocks.autoSwitchSettings.includeFree = false
+    mocks.refreshAutomatically.mockResolvedValue(true)
+    mocks.listCodexProcesses.mockResolvedValue([
+      { pid: 42, name: 'ChatGPT.exe', exePath: 'C:\\Program Files\\WindowsApps\\OpenAI.Codex\\app\\ChatGPT.exe' }
+    ])
+    mocks.hasVisibleDesktopWindow.mockResolvedValue(false)
+    mocks.listAccounts.mockReturnValue({
+      accounts: [
+        {
+          id: 'plus-empty',
+          email: 'empty@test.com',
+          planType: 'plus',
+          status: 'ok',
+          lastQuotaSnapshot: {
+            limitId: 'codex',
+            limitName: null,
+            primary: { usedPercent: 100, resetsAt: now + 3600, windowDurationMins: 300 },
+            secondary: { usedPercent: 20, resetsAt: now + 7200, windowDurationMins: 10080 },
+            credits: null,
+            planType: 'plus',
+            refreshedAt: '2026-12-28T00:00:00.000Z'
+          }
+        },
+        {
+          id: 'team-near',
+          email: 'team@test.com',
+          planType: 'team',
+          status: 'ok',
+          lastQuotaSnapshot: {
+            limitId: 'codex',
+            limitName: null,
+            primary: { usedPercent: 10, resetsAt: now + 1800, windowDurationMins: 300 },
+            secondary: { usedPercent: 50, resetsAt: now + 3600, windowDurationMins: 10080 },
+            credits: null,
+            planType: 'team',
+            refreshedAt: '2026-12-28T00:00:00.000Z'
+          }
+        }
+      ],
+      activeAccountId: 'plus-empty',
+      liveAuthPresent: true
+    })
+
+    await boot()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(mocks.switchAccount).toHaveBeenCalledWith('team-near', expect.any(Object))
+    expect(mocks.restartCodex).not.toHaveBeenCalled()
+    expect(mocks.stopCodexProcesses).toHaveBeenCalledWith(undefined, expect.any(Object), 'desktop')
   })
 
   it('auto-warms due 5h reset accounts once per reset cycle and skips already refreshed cycles', async () => {
@@ -390,5 +462,91 @@ describe('main process lifecycle', () => {
 
     await vi.advanceTimersByTimeAsync(30_000)
     expect(mocks.warmupOne).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops hidden Desktop App without relaunching on manual GUI switch', async () => {
+    mocks.listCodexProcesses.mockResolvedValue([
+      { pid: 42, name: 'ChatGPT.exe', exePath: 'C:\\Program Files\\WindowsApps\\OpenAI.Codex\\app\\ChatGPT.exe' }
+    ])
+    mocks.hasVisibleDesktopWindow.mockResolvedValue(false)
+    mocks.listAccounts.mockReturnValue({
+      accounts: [{ id: 'acc-1', email: 'a@test.com', planType: 'free', status: 'ok', lastQuotaSnapshot: null }],
+      activeAccountId: 'acc-1',
+      liveAuthPresent: true
+    })
+
+    await boot()
+    const handler = mocks.ipcHandlers.get('accounts:switch')
+    expect(handler).toBeTypeOf('function')
+    await handler!({}, 'acc-1', { restart: true })
+
+    expect(mocks.switchAccount).toHaveBeenCalledWith('acc-1', expect.any(Object))
+    expect(mocks.restartCodex).not.toHaveBeenCalled()
+    expect(mocks.stopCodexProcesses).toHaveBeenCalledWith(undefined, expect.any(Object), 'desktop')
+  })
+
+  it('does not launch Desktop App on manual switch when it is not running', async () => {
+    mocks.listCodexProcesses.mockResolvedValue([])
+    mocks.hasVisibleDesktopWindow.mockResolvedValue(false)
+    mocks.listAccounts.mockReturnValue({
+      accounts: [{ id: 'acc-1', email: 'a@test.com', planType: 'free', status: 'ok', lastQuotaSnapshot: null }],
+      activeAccountId: 'acc-1',
+      liveAuthPresent: true
+    })
+
+    await boot()
+    const handler = mocks.ipcHandlers.get('accounts:switch')
+    expect(handler).toBeTypeOf('function')
+    await handler!({}, 'acc-1', { restart: true })
+
+    expect(mocks.restartCodex).not.toHaveBeenCalled()
+    expect(mocks.stopCodexProcesses).not.toHaveBeenCalled()
+  })
+
+  it('auto-switches back from FREE to available paid account when paid 5h resets', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    mocks.autoSwitchSettings.enabled = true
+    mocks.autoSwitchSettings.includeFree = true
+    mocks.refreshAutomatically.mockResolvedValue(true)
+    mocks.listAccounts.mockReturnValue({
+      accounts: [
+        {
+          id: 'free-active',
+          email: 'free@test.com',
+          planType: 'free',
+          status: 'ok',
+          lastQuotaSnapshot: {
+            limitId: 'codex',
+            limitName: null,
+            primary: { usedPercent: 20, resetsAt: now + 10 * 86400, windowDurationMins: 43200 },
+            secondary: null,
+            credits: null,
+            planType: 'free',
+            refreshedAt: '2026-12-29T06:00:00.000Z'
+          }
+        },
+        {
+          id: 'plus-reset',
+          email: 'plus@test.com',
+          planType: 'plus',
+          status: 'ok',
+          lastQuotaSnapshot: {
+            limitId: 'codex',
+            limitName: null,
+            primary: { usedPercent: 0, resetsAt: now + 18000, windowDurationMins: 300 },
+            secondary: { usedPercent: 16, resetsAt: now + 5 * 86400, windowDurationMins: 10080 },
+            credits: null,
+            planType: 'plus',
+            refreshedAt: '2026-12-29T06:00:00.000Z'
+          }
+        }
+      ],
+      activeAccountId: 'free-active',
+      liveAuthPresent: true
+    })
+
+    await boot()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(mocks.switchAccount).toHaveBeenCalledWith('plus-reset', expect.any(Object))
   })
 })

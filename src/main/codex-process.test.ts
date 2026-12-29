@@ -9,7 +9,7 @@ vi.mock('electron', () => ({
   }
 }))
 
-import { openCodexWindow } from './codex-process'
+import { isDesktopCodexProcess, openCodexWindow, parseProcessPathsJson } from './codex-process'
 
 function makeLaunchResult(overrides: Partial<CodexLaunchResult> = {}): CodexLaunchResult {
   return {
@@ -96,5 +96,58 @@ describe('openCodexWindow', () => {
     expect(focusWindowByPids).toHaveBeenCalledWith([2222], true)
     expect(launch).not.toHaveBeenCalled()
     expect(res.pid).toBe(2222)
+  })
+
+  it('distinguishes Desktop App processes from standalone CLI processes', () => {
+    expect(
+      isDesktopCodexProcess({
+        pid: 1,
+        name: 'ChatGPT.exe',
+        exePath: 'C:\\Program Files\\WindowsApps\\OpenAI.Codex_1\\app\\ChatGPT.exe'
+      })
+    ).toBe(true)
+    expect(
+      isDesktopCodexProcess({
+        pid: 2,
+        name: 'codex.exe',
+        exePath: 'C:\\Program Files\\WindowsApps\\OpenAI.Codex_1\\app\\resources\\codex.exe'
+      })
+    ).toBe(true)
+    expect(
+      isDesktopCodexProcess({
+        pid: 3,
+        name: 'codex.exe',
+        exePath: 'C:\\Users\\botsz\\AppData\\Local\\Microsoft\\WinGet\\Links\\codex.exe'
+      })
+    ).toBe(false)
+    expect(
+      isDesktopCodexProcess({
+        pid: 4,
+        name: 'codex-x86_64-pc-windows-msvc.exe',
+        exePath: 'C:\\Users\\botsz\\AppData\\Local\\Microsoft\\WinGet\\Links\\codex.exe'
+      })
+    ).toBe(false)
+    expect(
+      isDesktopCodexProcess({
+        pid: 5,
+        name: 'codex-code-mode-host.exe',
+        exePath: 'C:\\Users\\botsz\\AppData\\Local\\Microsoft\\WinGet\\Packages\\OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe\\codex-code-mode-host.exe'
+      })
+    ).toBe(false)
+  })
+
+  it('parses Get-CimInstance process path JSON for single and multiple rows', () => {
+    const single = parseProcessPathsJson(
+      '{"ProcessId":18496,"ExecutablePath":"C:\\\\Program Files\\\\WindowsApps\\\\OpenAI.Codex\\\\app\\\\resources\\\\codex.exe"}'
+    )
+    expect(single.get(18496)).toBe('C:\\Program Files\\WindowsApps\\OpenAI.Codex\\app\\resources\\codex.exe')
+
+    const multi = parseProcessPathsJson(
+      '[{"ProcessId":1,"ExecutablePath":"C:\\\\a.exe"},{"ProcessId":2,"ExecutablePath":null},{"ProcessId":3,"ExecutablePath":"C:\\\\b.exe"}]'
+    )
+    expect(multi.get(1)).toBe('C:\\a.exe')
+    expect(multi.has(2)).toBe(false)
+    expect(multi.get(3)).toBe('C:\\b.exe')
+    expect(parseProcessPathsJson('')).toEqual(new Map())
   })
 })

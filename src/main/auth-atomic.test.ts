@@ -24,14 +24,22 @@ describe('auth-atomic', () => {
     expect(fs.readFileSync(live, 'utf8')).toBe('{"a":1}')
   })
 
-  it('备份存在文件', () => {
+  it('备份存在文件并只保留最新 N 份', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ca-test-'))
     dirs.push(dir)
     const live = path.join(dir, 'auth.json')
-    fs.writeFileSync(live, 'old', 'utf8')
-    const bak = backupLiveAuthIfExists(live)
+    for (let i = 1; i <= 8; i++) {
+      fs.writeFileSync(path.join(dir, `auth.json.bak.${1000 + i}`), `old-${i}`, 'utf8')
+    }
+    fs.writeFileSync(live, 'latest', 'utf8')
+    const bak = backupLiveAuthIfExists(live, 5)
     expect(bak).toBeTruthy()
     expect(fs.existsSync(bak!)).toBe(true)
-    expect(fs.readFileSync(bak!, 'utf8')).toBe('old')
+    expect(fs.readFileSync(bak!, 'utf8')).toBe('latest')
+    const left = fs.readdirSync(dir).filter((name) => name.startsWith('auth.json.bak.'))
+    expect(left).toHaveLength(5)
+    expect(left.includes('auth.json.bak.1001')).toBe(false)
+    expect(left.includes('auth.json.bak.1004')).toBe(false)
+    expect(left.includes('auth.json.bak.1008')).toBe(true)
   })
 })

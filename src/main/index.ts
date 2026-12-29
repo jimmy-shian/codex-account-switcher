@@ -8,6 +8,7 @@ import type {
   AppPage,
   AutoSwitchSettings,
   CodexLaunchResult,
+  CodexProcessInfo,
   CodexRestartResult,
   PathsSnapshot,
   ResetNotificationSettings,
@@ -16,11 +17,14 @@ import type {
 } from '@shared/types'
 import {
   getCodexPathSnapshot,
+  hasVisibleDesktopWindow,
+  isDesktopCodexProcess,
   listCodexProcesses,
   openCodexWindow,
   restartCodex,
   startCodex,
-  stopCodexProcesses
+  stopCodexProcesses,
+  type CodexStopScope
 } from './codex-process'
 import {
   getAutoSwitchSettings,
@@ -46,7 +50,12 @@ import {
   setResetNotifySettings,
   setTheme
 } from './settings'
-import { isAccountQuotaExhausted, isAutoSwitchSourcePlan, pickNearestAvailableAccount } from '@shared/auto-switch'
+import {
+  collectDuePaidResetAccounts,
+  isAccountQuotaExhausted,
+  isAutoSwitchSourcePlan,
+  resolveAutoSwitchTarget
+} from '@shared/auto-switch'
 import {
   AUTO_WARMUP_FAILURE_COOLDOWN_SEC,
   collectDueFiveHourWarmupAccounts,
@@ -55,13 +64,14 @@ import {
   resolveWarmupSuccessCooldown
 } from '@shared/auto-warmup'
 import { isUiLocale } from '@shared/i18n'
-import { planBadgeText } from '@shared/quota-summary'
+import { isFreePlanType, planBadgeText } from '@shared/quota-summary'
 import { isThemeMode } from '@shared/theme'
 import { isQuotaViewMode } from '@shared/types'
-import { invalidateCodexExeCache } from './paths'
+import { getCodexDir, invalidateCodexExeCache } from './paths'
 import { createTray, destroyTray, isTrayAvailable, notifyHiddenToTray, resolveAppIcon, updateTrayLocale } from './tray'
 import { buildAgentPrompt, runCliCommand, type LocalApiAccountService } from './local-api'
 import { ResetNotifier } from './reset-notifier'
+import { SessionQuotaWatcher } from './session-watcher'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -93,10 +103,14 @@ let cachedAccountsState: { accounts: SavedAccount[]; activeAccountId: string | n
   activeAccountId: null,
   liveAuthPresent: false
 }
+const AUTO_SWITCH_SIGNAL_COOLDOWN_MS = 10_000
+const DUE_PAID_REFRESH_COOLDOWN_MS = 90_000
+const duePaidRefreshAtMs = new Map<string, number>()
 const activeTrayNotifications = new Set<Notification>()
 let autoSwitchInFlight = false
 let autoWarmupInFlight = false
 let lastFailedAutoSwitchKey: string | null = null
+let lastSwitchAtMs = 0
 
 function getAccountsListAndCache(): {
   accounts: SavedAccount[]
@@ -119,20 +133,42 @@ function showTrayNotice(title: string, body: string): void {
   }
 }
 
-function performSwitchAccount(accountId: string, restartAfter: boolean): Promise<SwitchResult> {
+type DesktopSwitchAction = 'none' | 'stop' | 'restart'
+
+async function resolveDesktopSwitchAction(running?: CodexProcessInfo[]): Promise<DesktopSwitchAction> {
+  const list = running ?? (await listCodexProcesses())
+  if (await hasVisibleDesktopWindow(list)) return 'restart'
+  return list.some(isDesktopCodexProcess) ? 'stop' : 'none'
+}
+
+function performSwitchAccount(
+  accountId: string,
+  desktopAction: DesktopSwitchAction,
+  restartScope: CodexStopScope = 'desktop'
+): Promise<SwitchResult> {
   return codexActions.runSwitch<SwitchResult>(
     accountId,
     async (signal) => {
       const result = await service.switchAccount(accountId, { signal })
+      if (result.success) {
+        lastSwitchAtMs = Date.now()
+      }
       getAccountsListAndCache()
       notifyAccountsUpdated()
       if (!result.success || result.cancelled || signal.aborted) {
         return { result: signal.aborted ? { ...result, success: false, cancelled: true, warning: '已取消' } : result }
       }
-      if (!restartAfter) {
+      if (desktopAction === 'none') {
         return { result }
       }
-      const restart = await restartCodex(signal)
+      if (desktopAction === 'stop') {
+        const stopResult = await stopCodexProcesses(undefined, signal, restartScope)
+        if (stopResult.cancelled || signal.aborted) {
+          return { result: { ...result, cancelled: true } }
+        }
+        return { result }
+      }
+      const restart = await restartCodex(signal, restartScope)
       return {
         result: { ...result, restart, cancelled: restart.cancelled },
         launched: restart.launched
@@ -217,15 +253,10 @@ async function maybeAutoWarmupFiveHour(nowSec = Math.floor(Date.now() / 1000)): 
         const checkNowSec = Math.floor(Date.now() / 1000)
         const stillNeeded = getFiveHourWarmupReason(refreshed, latestSettings, checkNowSec)
         if (!stillNeeded) {
-          if (item.resetsAt != null && item.reason === 'expired') {
+          if (item.reason === 'expired' && item.resetsAt != null) {
             markAutoWarmupResetHandled(item.account.id, item.resetsAt)
           }
           continue
-        }
-        if (stillNeeded.reason === 'expired' && stillNeeded.resetsAt != null) {
-          markAutoWarmupResetHandled(item.account.id, stillNeeded.resetsAt)
-        } else if (item.reason === 'expired' && item.resetsAt != null) {
-          markAutoWarmupResetHandled(item.account.id, item.resetsAt)
         }
         setAutoWarmupCooldown(
           item.account.id,
@@ -236,6 +267,11 @@ async function maybeAutoWarmupFiveHour(nowSec = Math.floor(Date.now() / 1000)): 
         const doneSec = Math.floor(Date.now() / 1000)
         const doneWeeklyResetAt = getWeeklyResetTs(result.account) ?? stillNeeded.weeklyResetAt
         if (result.mode === 'warmed') {
+          if (stillNeeded.reason === 'expired' && stillNeeded.resetsAt != null) {
+            markAutoWarmupResetHandled(item.account.id, stillNeeded.resetsAt)
+          } else if (item.reason === 'expired' && item.resetsAt != null) {
+            markAutoWarmupResetHandled(item.account.id, item.resetsAt)
+          }
           setAutoWarmupCooldown(
             item.account.id,
             resolveWarmupSuccessCooldown(result.account, doneSec),
@@ -252,9 +288,6 @@ async function maybeAutoWarmupFiveHour(nowSec = Math.floor(Date.now() / 1000)): 
         }
       } catch {
         const failSec = Math.floor(Date.now() / 1000)
-        if (item.reason === 'expired' && item.resetsAt != null) {
-          markAutoWarmupResetHandled(item.account.id, item.resetsAt)
-        }
         setAutoWarmupCooldown(
           item.account.id,
           Math.max(attemptNowSec, failSec) + AUTO_WARMUP_FAILURE_COOLDOWN_SEC,
@@ -279,12 +312,52 @@ async function maybeAutoWarmupFiveHour(nowSec = Math.floor(Date.now() / 1000)): 
   }
 }
 
-async function runPostRefreshAutomation(): Promise<void> {
-  await maybeAutoWarmupFiveHour()
+async function maybeRefreshDuePaidAccountsAndSwitch(nowSec: number): Promise<void> {
+  if (
+    autoSwitchInFlight ||
+    autoWarmupInFlight ||
+    service.isLoginInProgress() ||
+    isServiceWarmupBusy() ||
+    codexActions.isBusy()
+  ) {
+    return
+  }
+  const settings = getAutoSwitchSettings()
+  if (!settings.enabled || !settings.includeFree) return
+  const list = getAccountsListAndCache()
+  const active = list.accounts.find((item) => item.id === list.activeAccountId)
+  if (!active || !isFreePlanType(active.lastQuotaSnapshot?.planType ?? active.planType)) return
+
+  const nowMs = Date.now()
+  const duePaid = collectDuePaidResetAccounts(list.accounts, nowSec).filter((acc) => {
+    const lastAt = duePaidRefreshAtMs.get(acc.id) ?? 0
+    return nowMs - lastAt >= DUE_PAID_REFRESH_COOLDOWN_MS
+  })
+  if (duePaid.length > 0) {
+    for (const acc of duePaid) {
+      duePaidRefreshAtMs.set(acc.id, Date.now())
+      try {
+        await service.refreshOne(acc.id)
+      } catch {
+        continue
+      }
+    }
+    notifyAccountsUpdated()
+  }
   await maybeAutoSwitchAccount()
 }
 
-async function maybeAutoSwitchAccount(): Promise<boolean> {
+async function runPostRefreshAutomation(): Promise<void> {
+  await maybeAutoSwitchAccount()
+  await maybeAutoWarmupFiveHour()
+}
+
+async function maybeAutoSwitchAccount(options?: {
+  forceActiveExhausted?: boolean
+  signalTsMs?: number
+}): Promise<boolean> {
+  const forceActiveExhausted = Boolean(options?.forceActiveExhausted)
+  const signalTsMs = options?.signalTsMs
   if (
     autoSwitchInFlight ||
     autoWarmupInFlight ||
@@ -294,22 +367,33 @@ async function maybeAutoSwitchAccount(): Promise<boolean> {
   ) {
     return false
   }
+  if (forceActiveExhausted) {
+    const nowMs = Date.now()
+    if (lastSwitchAtMs > 0 && nowMs - lastSwitchAtMs < AUTO_SWITCH_SIGNAL_COOLDOWN_MS) return false
+    if (signalTsMs != null && lastSwitchAtMs > 0 && signalTsMs <= lastSwitchAtMs + 1000) return false
+  }
   const settings = getAutoSwitchSettings()
   if (!settings.enabled) return false
   const list = getAccountsListAndCache()
   const active = list.accounts.find((item) => item.id === list.activeAccountId)
-  if (!active || !isAutoSwitchSourcePlan(active, settings.includeFree) || !isAccountQuotaExhausted(active)) {
+  if (!active || !isAutoSwitchSourcePlan(active, settings.includeFree)) {
     lastFailedAutoSwitchKey = null
     return false
   }
-  const target = pickNearestAvailableAccount(list.accounts, list.activeAccountId, settings.includeFree)
-  if (!target) return false
-  const attemptKey = `${active.id}->${target.id}:${active.lastQuotaSnapshot?.refreshedAt ?? ''}`
+  const target = resolveAutoSwitchTarget(list.accounts, list.activeAccountId, settings.includeFree, {
+    forceActiveExhausted
+  })
+  if (!target) {
+    if (!forceActiveExhausted && !isAccountQuotaExhausted(active)) lastFailedAutoSwitchKey = null
+    return false
+  }
+  const attemptKey = `${active.id}->${target.id}:${forceActiveExhausted ? Math.floor((signalTsMs ?? Date.now()) / 10_000) : `${active.lastQuotaSnapshot?.refreshedAt ?? ''}|${target.lastQuotaSnapshot?.refreshedAt ?? ''}`}`
   if (lastFailedAutoSwitchKey === attemptKey) return false
 
   autoSwitchInFlight = true
   try {
     const running = await listCodexProcesses()
+    const desktopAction = await resolveDesktopSwitchAction(running)
     if (
       autoWarmupInFlight ||
       service.isLoginInProgress() ||
@@ -321,23 +405,15 @@ async function maybeAutoSwitchAccount(): Promise<boolean> {
     const latestSettings = getAutoSwitchSettings()
     if (!latestSettings.enabled) return false
     const latestList = getAccountsListAndCache()
-    const latestActive = latestList.accounts.find((item) => item.id === latestList.activeAccountId)
-    if (
-      !latestActive ||
-      latestActive.id !== active.id ||
-      !isAutoSwitchSourcePlan(latestActive, latestSettings.includeFree) ||
-      !isAccountQuotaExhausted(latestActive)
-    ) {
-      return false
-    }
-    const latestTarget = pickNearestAvailableAccount(
+    const latestTarget = resolveAutoSwitchTarget(
       latestList.accounts,
       latestList.activeAccountId,
-      latestSettings.includeFree
+      latestSettings.includeFree,
+      { forceActiveExhausted }
     )
-    if (!latestTarget || latestTarget.id !== target.id) return false
+    if (!latestTarget || latestTarget.id !== target.id || latestList.activeAccountId !== active.id) return false
 
-    const result = await performSwitchAccount(latestTarget.id, running.length > 0)
+    const result = await performSwitchAccount(latestTarget.id, desktopAction, 'desktop')
     if (result.cancelled || result.throttled) return false
     if (!result.success) {
       lastFailedAutoSwitchKey = attemptKey
@@ -348,6 +424,9 @@ async function maybeAutoSwitchAccount(): Promise<boolean> {
       return false
     }
     lastFailedAutoSwitchKey = null
+    if (forceActiveExhausted) {
+      void service.refreshOne(active.id).then(() => notifyAccountsUpdated()).catch(() => {})
+    }
     const after = getAccountsListAndCache()
     const switched = after.accounts.find((item) => item.id === latestTarget.id) ?? latestTarget
     const plan = planBadgeText(switched.lastQuotaSnapshot?.planType ?? switched.planType)
@@ -375,7 +454,8 @@ async function maybeAutoSwitchAccount(): Promise<boolean> {
 
 async function switchAccountFromTray(accountId: string): Promise<void> {
   try {
-    const result = await performSwitchAccount(accountId, true)
+    const desktopAction = await resolveDesktopSwitchAction()
+    const result = await performSwitchAccount(accountId, desktopAction, 'desktop')
     if (result.cancelled || result.throttled) {
       if (result.throttled) showTrayNotice(mainText('切换中'), mainText(result.warning))
       return
@@ -405,7 +485,17 @@ const resetNotifier = new ResetNotifier({
   onOpenResetPage: () => navigateMainWindow('resets'),
   onForegroundNotice: emitForegroundNotice,
   onTick: (nowSec) => {
-    void maybeAutoWarmupFiveHour(nowSec)
+    void (async () => {
+      await maybeRefreshDuePaidAccountsAndSwitch(nowSec)
+      await maybeAutoWarmupFiveHour(nowSec)
+    })()
+  }
+})
+
+const sessionWatcher = new SessionQuotaWatcher({
+  sessionsRoot: path.join(getCodexDir(), 'sessions'),
+  onSignal: (signal) => {
+    void maybeAutoSwitchAccount({ forceActiveExhausted: true, signalTsMs: signal.tsMs })
   }
 })
 
@@ -721,7 +811,10 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('accounts:switch', async (_e, accountId: string, options?: { restart?: boolean }) => {
-    const result = await performSwitchAccount(accountId, Boolean(options?.restart))
+    const desktopAction: DesktopSwitchAction = options?.restart
+      ? await resolveDesktopSwitchAction()
+      : 'none'
+    const result = await performSwitchAccount(accountId, desktopAction, 'desktop')
     if (result.success) lastFailedAutoSwitchKey = null
     const list = getAccountsListAndCache()
     return { ...result, ...list }
@@ -963,7 +1056,7 @@ function startApp(): void {
           switchAccount: (accountId) => service.switchAccount(accountId),
           refreshOne: (accountId) => service.refreshOne(accountId),
           refreshAll: () => service.refreshAll(),
-          restartCodex
+          restartCodex: () => restartCodex(undefined, 'desktop')
         }
         const { exitCode, output } = await runCliCommand(cliService, process.argv)
         process.stdout.write(`${JSON.stringify(output, null, 2)}\n`)
@@ -986,6 +1079,7 @@ function startApp(): void {
         quitApp
       })
       resetNotifier.start()
+      sessionWatcher.start()
       autoRefreshTimer = setInterval(() => void runAutomaticRefresh(), AUTO_REFRESH_MS)
       initialRefreshTimer = setTimeout(() => {
         initialRefreshTimer = null
@@ -1016,6 +1110,7 @@ if (isDebugMode() || isCliMode()) {
 app.on('before-quit', () => {
   quitting = true
   resetNotifier.stop()
+  sessionWatcher.stop()
   if (autoRefreshTimer) clearInterval(autoRefreshTimer)
   if (initialRefreshTimer) clearTimeout(initialRefreshTimer)
   cancelHibernate()

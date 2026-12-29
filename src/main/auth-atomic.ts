@@ -2,13 +2,57 @@ import fs from 'fs'
 import path from 'path'
 import { randomUUID } from 'crypto'
 
-export function backupLiveAuthIfExists(livePath: string): string | null {
+const DEFAULT_AUTH_BACKUP_KEEP = 5
+const AUTH_BACKUP_PREFIX = 'auth.json.bak.'
+
+export function pruneAuthBackups(dir: string, keepCount = DEFAULT_AUTH_BACKUP_KEEP): number {
+  const keep = Math.max(0, Math.floor(keepCount))
+  let entries: string[]
+  try {
+    entries = fs.readdirSync(dir)
+  } catch {
+    return 0
+  }
+  const backups = entries
+    .filter((name) => name.startsWith(AUTH_BACKUP_PREFIX))
+    .map((name) => {
+      const fullPath = path.join(dir, name)
+      const suffixTs = Number(name.slice(AUTH_BACKUP_PREFIX.length))
+      let sortKey = Number.isFinite(suffixTs) && suffixTs > 0 ? suffixTs : 0
+      if (sortKey === 0) {
+        try {
+          sortKey = fs.statSync(fullPath).mtimeMs
+        } catch {
+          sortKey = 0
+        }
+      }
+      return { fullPath, sortKey }
+    })
+    .sort((a, b) => b.sortKey - a.sortKey)
+
+  let removed = 0
+  for (const item of backups.slice(keep)) {
+    try {
+      fs.unlinkSync(item.fullPath)
+      removed += 1
+    } catch {
+      continue
+    }
+  }
+  return removed
+}
+
+export function backupLiveAuthIfExists(
+  livePath: string,
+  keepCount = DEFAULT_AUTH_BACKUP_KEEP
+): string | null {
   const dir = path.dirname(livePath)
   if (!fs.existsSync(livePath)) return null
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
   const ts = Date.now()
-  const backupPath = path.join(dir, `auth.json.bak.${ts}`)
+  const backupPath = path.join(dir, `${AUTH_BACKUP_PREFIX}${ts}`)
   fs.copyFileSync(livePath, backupPath)
+  pruneAuthBackups(dir, keepCount)
   return backupPath
 }
 

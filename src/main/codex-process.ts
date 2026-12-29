@@ -108,26 +108,44 @@ async function listViaTasklistAsync(): Promise<CodexProcessInfo[]> {
   return processes
 }
 
-/** tasklist 拿不到路徑，用 WMIC 補齊，讓 UI 能顯示完整路徑（非阻塞版） */
+export function parseProcessPathsJson(stdout: string): Map<number, string> {
+  const pathByPid = new Map<number, string>()
+  const trimmed = stdout.trim()
+  if (!trimmed) return pathByPid
+  try {
+    const parsed = JSON.parse(trimmed) as unknown
+    const rows = Array.isArray(parsed) ? parsed : [parsed]
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue
+      const item = row as { ProcessId?: unknown; ExecutablePath?: unknown }
+      const pid = Number(item.ProcessId)
+      const exePath = typeof item.ExecutablePath === 'string' ? item.ExecutablePath.trim() : ''
+      if (Number.isFinite(pid) && pid > 0 && exePath) {
+        pathByPid.set(pid, exePath)
+      }
+    }
+  } catch {
+    return pathByPid
+  }
+  return pathByPid
+}
+
 async function fillExePathsAsync(processes: CodexProcessInfo[]): Promise<CodexProcessInfo[]> {
   if (processes.length === 0) return processes
-  // 只有 ChatGPT.exe 需要路徑來判斷是否為 Codex 桌面版；純 codex.exe 列表可跳過慢速 wmic
-  const needsPath = processes.some((p) => p.name.toLowerCase() === 'chatgpt.exe')
-  if (!needsPath) return processes
   const result = await runCommandAsync(
-    'wmic',
-    ['process', 'where', "(name='codex.exe' or name='ChatGPT.exe')", 'get', 'ProcessId,ExecutablePath', '/format:csv'],
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      "Get-CimInstance Win32_Process -Filter \"Name='codex.exe' OR Name='ChatGPT.exe' OR Name='codex-computer-use-swift.exe'\" | Select-Object ProcessId, ExecutablePath | ConvertTo-Json -Compress"
+    ],
     6000
   )
   if (!result.ok) return processes
-  const pathByPid = new Map<number, string>()
-  for (const line of result.stdout.split(/\r?\n/)) {
-    const fields = line.split(',').map((f) => f.trim())
-    if (fields.length < 3) continue
-    const pid = Number(fields[fields.length - 1])
-    const exePath = fields[fields.length - 2]
-    if (Number.isFinite(pid) && exePath) pathByPid.set(pid, exePath)
-  }
+  const pathByPid = parseProcessPathsJson(result.stdout)
+  if (pathByPid.size === 0) return processes
   return processes.map((p) => ({ ...p, exePath: pathByPid.get(p.pid) ?? p.exePath }))
 }
 
@@ -135,10 +153,9 @@ async function listCodexProcessesUncached(): Promise<CodexProcessInfo[]> {
   const rawList = await listViaTasklistAsync()
   const filtered = rawList.filter((p) => CODEX_PROCESS_NAMES.has(p.name.toLowerCase()))
   const filled = await fillExePathsAsync(filtered)
-  // 如果是 ChatGPT.exe，必須確認路徑包含 OpenAI.Codex，避免誤判非 Codex 程式
   return filled.filter((p) => {
     if (p.name.toLowerCase() === 'chatgpt.exe') {
-      return !p.exePath || /openai\.codex/i.test(p.exePath)
+      return !p.exePath || /windowsapps[\\/]+openai\.codex/i.test(p.exePath)
     }
     return true
   })
@@ -196,12 +213,39 @@ function sleep(ms: number): Promise<void> {
  * 3. 關鍵輪詢確認（Wait-until-dead）：循環等待直到所有進程徹底退出，避免過早判定完成。
  * 4. 退出後留給作業系統 500ms 冷卻緩衝期，確保 AppX 生命週期與 SingleInstance 互斥鎖完全釋放。
  */
+export type CodexStopScope = 'all' | 'desktop'
+
+export function isDesktopCodexProcess(proc: CodexProcessInfo): boolean {
+  const name = proc.name.toLowerCase()
+  if (name === 'chatgpt.exe') return true
+  if (proc.exePath && /windowsapps[\\/]+openai\.codex/i.test(proc.exePath)) return true
+  return false
+}
+
+export async function hasVisibleDesktopWindow(processes?: CodexProcessInfo[]): Promise<boolean> {
+  if (process.platform !== 'win32') return false
+  const list = processes ?? (await listCodexProcesses())
+  const desktopPids = list
+    .filter((p) => p.name.toLowerCase() === 'chatgpt.exe' && Number.isInteger(p.pid) && p.pid > 0)
+    .map((p) => p.pid)
+  if (desktopPids.length === 0) return false
+  const cmd = `if (Get-Process -Id @(${desktopPids.join(',')}) -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }) { 'VISIBLE' }`
+  const result = await runCommandAsync(
+    'powershell.exe',
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd],
+    4000
+  )
+  return result.ok && result.stdout.includes('VISIBLE')
+}
+
 export async function stopCodexProcesses(
   graceMs = getCodexStopGraceMs(),
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  scope: CodexStopScope = 'all'
 ): Promise<CodexStopResult> {
   if (signal?.aborted) return { stopped: [], remaining: [], cancelled: true }
-  const before = await listCodexProcesses()
+  const listed = await listCodexProcesses()
+  const before = scope === 'desktop' ? listed.filter(isDesktopCodexProcess) : listed
   if (signal?.aborted) return { stopped: [], remaining: [], cancelled: true }
   if (before.length === 0) return { stopped: [], remaining: [] }
 
@@ -226,6 +270,15 @@ export async function stopCodexProcesses(
 
   if (signal?.aborted) return { stopped: [], remaining: [], cancelled: true }
 
+  const forceKillImages =
+    scope === 'desktop'
+      ? [runCommandAsync('taskkill.exe', ['/F', '/IM', 'ChatGPT.exe', '/T'], 4000)]
+      : [
+          runCommandAsync('taskkill.exe', ['/F', '/IM', 'ChatGPT.exe', '/T'], 4000),
+          runCommandAsync('taskkill.exe', ['/F', '/IM', 'codex.exe', '/T'], 4000),
+          runCommandAsync('taskkill.exe', ['/F', '/IM', 'codex-computer-use-swift.exe', '/T'], 4000)
+        ]
+
   const stillAlive = before.filter((p) => isProcessAlive(p.pid))
   if (stillAlive.length > 0 || waitLimit === 0) {
     if (stillAlive.length > 0) {
@@ -234,11 +287,7 @@ export async function stopCodexProcesses(
       )
     }
     if (signal?.aborted) return { stopped: [], remaining: [], cancelled: true }
-    await Promise.all([
-      runCommandAsync('taskkill.exe', ['/F', '/IM', 'ChatGPT.exe', '/T'], 4000),
-      runCommandAsync('taskkill.exe', ['/F', '/IM', 'codex.exe', '/T'], 4000),
-      runCommandAsync('taskkill.exe', ['/F', '/IM', 'codex-computer-use-swift.exe', '/T'], 4000)
-    ])
+    await Promise.all(forceKillImages)
   }
 
   const pollDeadline = Date.now() + 6000
@@ -248,16 +297,21 @@ export async function stopCodexProcesses(
     const hasAlivePid = before.some((p) => isProcessAlive(p.pid))
     if (!hasAlivePid) {
       const rawRemaining = await listViaTasklistAsync()
-      if (rawRemaining.length === 0) {
+      const scopedRemaining = scope === 'desktop' ? rawRemaining.filter((p) => p.name.toLowerCase() === 'chatgpt.exe') : rawRemaining
+      if (scopedRemaining.length === 0) {
         break
       }
     }
     if (!retryKillSent && Date.now() - (pollDeadline - 6000) > 2500) {
       retryKillSent = true
-      await Promise.all([
-        runCommandAsync('taskkill.exe', ['/F', '/IM', 'ChatGPT.exe', '/T'], 4000),
-        runCommandAsync('taskkill.exe', ['/F', '/IM', 'codex.exe', '/T'], 4000)
-      ])
+      await Promise.all(
+        scope === 'desktop'
+          ? [runCommandAsync('taskkill.exe', ['/F', '/IM', 'ChatGPT.exe', '/T'], 4000)]
+          : [
+              runCommandAsync('taskkill.exe', ['/F', '/IM', 'ChatGPT.exe', '/T'], 4000),
+              runCommandAsync('taskkill.exe', ['/F', '/IM', 'codex.exe', '/T'], 4000)
+            ]
+      )
     }
     if (!(await abortableDelay(200, signal))) {
       return { stopped: [], remaining: [], cancelled: true }
@@ -387,7 +441,10 @@ export function launchCodex(): CodexLaunchResult {
 }
 
 /** 一鍵關閉再啟動 codex，讓切換帳號後能在同一介面繼續用 */
-export async function restartCodex(signal?: AbortSignal): Promise<CodexRestartResult> {
+export async function restartCodex(
+  signal?: AbortSignal,
+  scope: CodexStopScope = 'all'
+): Promise<CodexRestartResult> {
   if (signal?.aborted) {
     return {
       launched: false,
@@ -402,7 +459,7 @@ export async function restartCodex(signal?: AbortSignal): Promise<CodexRestartRe
     }
   }
 
-  const { stopped, remaining, cancelled } = await stopCodexProcesses(getCodexStopGraceMs(), signal)
+  const { stopped, remaining, cancelled } = await stopCodexProcesses(getCodexStopGraceMs(), signal, scope)
 
   if (cancelled || signal?.aborted) {
     return {

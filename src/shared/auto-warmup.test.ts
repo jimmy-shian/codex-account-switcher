@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { SavedAccount } from './types'
 import {
+  AUTO_WARMUP_FAILURE_COOLDOWN_SEC,
   AUTO_WARMUP_MAX_STALE_SEC,
   collectDueFiveHourWarmupAccounts,
   getFiveHourWarmupReason,
+  isAccountEligibleForAutoWarmup,
   isFiveHourResetDue,
   normalizeAutoWarmupSettings
 } from './auto-warmup'
@@ -192,5 +194,9 @@ describe('auto-warmup', () => {
     ).toBeNull()
     expect(getFiveHourWarmupReason(usedAccount, { lastResetAt: {}, cooldownUntil: {} }, now)).toBeNull()
     expect(getFiveHourWarmupReason(exhaustedWeeklyAccount, { lastResetAt: {}, cooldownUntil: {} }, now)).toBeNull()
+    expect(AUTO_WARMUP_FAILURE_COOLDOWN_SEC).toBe(60)
+    expect(isAccountEligibleForAutoWarmup('app_server_failed')).toBe(true)
+    expect(isAccountEligibleForAutoWarmup('unauthorized')).toBe(false)
+    expect(isAccountEligibleForAutoWarmup('snapshot_corrupt')).toBe(false)
   })
 })

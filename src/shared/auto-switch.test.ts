@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { SavedAccount } from './types'
 import {
+  collectDuePaidResetAccounts,
   formatTotalRemainingLabel,
   isAccountQuotaExhausted,
   isAutoSwitchSourcePlan,
   normalizeAutoSwitchSettings,
   pickNearestAvailableAccount,
+  resolveAutoSwitchTarget,
   summarizeTotalRemainingQuota
 } from './auto-switch'
 
@@ -163,7 +165,128 @@ describe('auto-switch', () => {
     ]
 
     expect(pickNearestAvailableAccount(accounts, 'current', false, now)?.id).toBe('team-near')
-    expect(pickNearestAvailableAccount(accounts, 'current', true, now)?.id).toBe('free-soon')
+    expect(pickNearestAvailableAccount(accounts, 'current', true, now)?.id).toBe('team-near')
+  })
+
+  it('always prefers paid accounts over FREE backups, and picks soonest-expiring FREE when all paid are exhausted', () => {
+    const free3d = makeAccount('free-3d', 'free', {
+      lastQuotaSnapshot: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 10, resetsAt: now + 3 * 86400, windowDurationMins: 43200 },
+        secondary: null,
+        credits: null,
+        planType: 'free',
+        refreshedAt: ''
+      }
+    })
+    const free24h = makeAccount('free-24h', 'free', {
+      lastQuotaSnapshot: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 10, resetsAt: now + 24 * 3600, windowDurationMins: 43200 },
+        secondary: null,
+        credits: null,
+        planType: 'free',
+        refreshedAt: ''
+      }
+    })
+    const team6d = makeAccount('team-6d', 'team', {
+      lastQuotaSnapshot: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 10, resetsAt: now + 3600, windowDurationMins: 300 },
+        secondary: { usedPercent: 20, resetsAt: now + 6 * 86400, windowDurationMins: 10080 },
+        credits: null,
+        planType: 'team',
+        refreshedAt: ''
+      }
+    })
+    expect(pickNearestAvailableAccount([free3d, free24h, team6d], null, true, now)?.id).toBe('team-6d')
+    expect(pickNearestAvailableAccount([free3d, free24h], null, true, now)?.id).toBe('free-24h')
+
+    const urgentTeam = makeAccount('team-12h', 'team', {
+      lastQuotaSnapshot: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 10, resetsAt: now + 3600, windowDurationMins: 300 },
+        secondary: { usedPercent: 20, resetsAt: now + 12 * 3600, windowDurationMins: 10080 },
+        credits: null,
+        planType: 'team',
+        refreshedAt: ''
+      }
+    })
+    expect(pickNearestAvailableAccount([free3d, free24h, team6d, urgentTeam], null, true, now)?.id).toBe('team-12h')
+  })
+
+  it('jumps back from FREE to paid as soon as paid 5h resets and collects due paid resets', () => {
+    const activeFree = makeAccount('free-active', 'free', {
+      lastQuotaSnapshot: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 20, resetsAt: now + 10 * 86400, windowDurationMins: 43200 },
+        secondary: null,
+        credits: null,
+        planType: 'free',
+        refreshedAt: ''
+      }
+    })
+    const backupFree = makeAccount('free-backup', 'free', {
+      lastQuotaSnapshot: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 10, resetsAt: now + 2 * 86400, windowDurationMins: 43200 },
+        secondary: null,
+        credits: null,
+        planType: 'free',
+        refreshedAt: ''
+      }
+    })
+    const exhaustedPaidDue = makeAccount('plus-due', 'plus', {
+      lastQuotaSnapshot: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 100, resetsAt: now - 10, windowDurationMins: 300 },
+        secondary: { usedPercent: 20, resetsAt: now + 5 * 86400, windowDurationMins: 10080 },
+        credits: null,
+        planType: 'plus',
+        refreshedAt: ''
+      }
+    })
+    const exhaustedPaidWeekly = makeAccount('team-no-7d', 'team', {
+      lastQuotaSnapshot: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 100, resetsAt: now - 10, windowDurationMins: 300 },
+        secondary: { usedPercent: 100, resetsAt: now + 5 * 86400, windowDurationMins: 10080 },
+        credits: null,
+        planType: 'team',
+        refreshedAt: ''
+      }
+    })
+    const resetPaid = makeAccount('plus-ready', 'plus', {
+      lastQuotaSnapshot: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 0, resetsAt: now + 18000, windowDurationMins: 300 },
+        secondary: { usedPercent: 20, resetsAt: now + 5 * 86400, windowDurationMins: 10080 },
+        credits: null,
+        planType: 'plus',
+        refreshedAt: ''
+      }
+    })
+
+    expect(
+      collectDuePaidResetAccounts([activeFree, exhaustedPaidDue, exhaustedPaidWeekly, resetPaid], now).map((a) => a.id)
+    ).toEqual(['plus-due'])
+    expect(resolveAutoSwitchTarget([activeFree, backupFree, exhaustedPaidDue], 'free-active', true, { nowSec: now })).toBeNull()
+    expect(resolveAutoSwitchTarget([activeFree, backupFree, resetPaid], 'free-active', true, { nowSec: now })?.id).toBe('plus-ready')
+    expect(
+      resolveAutoSwitchTarget([activeFree, backupFree, exhaustedPaidDue], 'free-active', true, {
+        nowSec: now,
+        forceActiveExhausted: true
+      })?.id
+    ).toBe('free-backup')
   })
 
   it('ignores accounts without remaining quota data or with exhausted windows', () => {

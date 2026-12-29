@@ -122,7 +122,12 @@ export function pickNearestAvailableAccount(
   includeFree: boolean,
   nowSec = Math.floor(Date.now() / 1000)
 ): SavedAccount | null {
-  const candidates: Array<{ account: SavedAccount; resetTs: number | null; minRemaining: number }> = []
+  const candidates: Array<{
+    account: SavedAccount
+    resetTs: number | null
+    minRemaining: number
+    isFree: boolean
+  }> = []
 
   for (const account of accounts) {
     if (activeAccountId && account.id === activeAccountId) continue
@@ -133,12 +138,16 @@ export function pickNearestAvailableAccount(
     if (minRemaining <= 0) continue
     const detail = getNearestResetDetail(account.lastQuotaSnapshot, 'zh-CN', nowSec)
     const resetTs = detail.ts != null && !detail.isExpired && detail.ts > nowSec ? detail.ts : null
-    candidates.push({ account, resetTs, minRemaining })
+    const isFree = isFreePlanType(getEffectivePlanType(account))
+    candidates.push({ account, resetTs, minRemaining, isFree })
   }
 
   if (candidates.length === 0) return null
 
   candidates.sort((a, b) => {
+    const aTier = a.isFree ? 1 : 0
+    const bTier = b.isFree ? 1 : 0
+    if (aTier !== bTier) return aTier - bTier
     if (a.resetTs != null && b.resetTs != null) {
       if (a.resetTs !== b.resetTs) return a.resetTs - b.resetTs
     } else if (a.resetTs != null) {
@@ -151,4 +160,51 @@ export function pickNearestAvailableAccount(
   })
 
   return candidates[0].account
+}
+
+export function resolveAutoSwitchTarget(
+  accounts: SavedAccount[],
+  activeAccountId: string | null,
+  includeFree: boolean,
+  options?: { forceActiveExhausted?: boolean; nowSec?: number }
+): SavedAccount | null {
+  const active = activeAccountId ? accounts.find((item) => item.id === activeAccountId) : undefined
+  if (!active || !isAutoSwitchSourcePlan(active, includeFree)) return null
+  const forceActiveExhausted = Boolean(options?.forceActiveExhausted)
+  const nowSec = options?.nowSec ?? Math.floor(Date.now() / 1000)
+
+  if (isFreePlanType(getEffectivePlanType(active))) {
+    const paidTarget = pickNearestAvailableAccount(accounts, activeAccountId, false, nowSec)
+    if (paidTarget) return paidTarget
+    if (!forceActiveExhausted && !isAccountQuotaExhausted(active)) return null
+    return pickNearestAvailableAccount(accounts, activeAccountId, includeFree, nowSec)
+  }
+
+  if (!forceActiveExhausted && !isAccountQuotaExhausted(active)) return null
+  return pickNearestAvailableAccount(accounts, activeAccountId, includeFree, nowSec)
+}
+
+export function collectDuePaidResetAccounts(
+  accounts: SavedAccount[],
+  nowSec = Math.floor(Date.now() / 1000)
+): SavedAccount[] {
+  const due: SavedAccount[] = []
+  for (const account of accounts) {
+    if (isFreePlanType(getEffectivePlanType(account))) continue
+    if (account.status === 'unauthorized' || account.status === 'snapshot_corrupt') continue
+    const display = getQuotaDisplayWindows(account.lastQuotaSnapshot, 'zh-CN')
+    if (display.sevenDay.provided && display.sevenDay.remaining != null && display.sevenDay.remaining <= 0) {
+      continue
+    }
+    if (
+      display.fiveHour.provided &&
+      display.fiveHour.remaining != null &&
+      display.fiveHour.remaining <= 0 &&
+      display.fiveHour.resetsAt != null &&
+      display.fiveHour.resetsAt <= nowSec
+    ) {
+      due.push(account)
+    }
+  }
+  return due
 }
