@@ -10,6 +10,7 @@ import type {
   CodexLaunchResult,
   CodexProcessInfo,
   CodexRestartResult,
+  ModelProfileSettings,
   PathsSnapshot,
   ResetNotificationSettings,
   SavedAccount,
@@ -30,6 +31,7 @@ import {
   getAutoSwitchSettings,
   getAutoWarmupSettings,
   getLocale,
+  getModelProfileSettings,
   getProxyUrl,
   getQuotaViewMode,
   getResetNotifySettings,
@@ -45,11 +47,13 @@ import {
   setCodexTerminal,
   setCodexWorkDir,
   setLocale,
+  setModelProfileSettings,
   setProxyUrl,
   setQuotaViewMode,
   setResetNotifySettings,
   setTheme
 } from './settings'
+import { applyModelPresetToCodexConfig, readModelCatalog } from './codex-config'
 import {
   collectDuePaidResetAccounts,
   isAccountQuotaExhausted,
@@ -133,6 +137,17 @@ function showTrayNotice(title: string, body: string): void {
   }
 }
 
+function applyModelPresetForAccount(accountId: string | null): void {
+  if (!accountId) return
+  const list = getAccountsListAndCache()
+  const target = list.accounts.find((item) => item.id === accountId)
+  if (!target) return
+  applyModelPresetToCodexConfig(
+    target.lastQuotaSnapshot?.planType ?? target.planType,
+    getModelProfileSettings()
+  )
+}
+
 type DesktopSwitchAction = 'none' | 'stop' | 'restart'
 
 async function resolveDesktopSwitchAction(running?: CodexProcessInfo[]): Promise<DesktopSwitchAction> {
@@ -152,6 +167,7 @@ function performSwitchAccount(
       const result = await service.switchAccount(accountId, { signal })
       if (result.success) {
         lastSwitchAtMs = Date.now()
+        applyModelPresetForAccount(accountId)
       }
       getAccountsListAndCache()
       notifyAccountsUpdated()
@@ -947,6 +963,17 @@ function registerIpc(): void {
     return next
   })
 
+  ipcMain.handle('settings:getModelProfiles', () => getModelProfileSettings())
+
+  ipcMain.handle('settings:setModelProfiles', (_e, patch: unknown) => {
+    const input = patch && typeof patch === 'object' ? (patch as Partial<ModelProfileSettings>) : {}
+    const next = setModelProfileSettings(input)
+    if (next.enabled) applyModelPresetForAccount(getAccountsListAndCache().activeAccountId)
+    return next
+  })
+
+  ipcMain.handle('settings:getModelCatalog', () => readModelCatalog(getModelProfileSettings()))
+
   ipcMain.handle('app:consumePendingNavigate', () => {
     const page = pendingNavigatePage
     pendingNavigatePage = null
@@ -1053,7 +1080,11 @@ function startApp(): void {
       if (isCliMode()) {
         const cliService: LocalApiAccountService = {
           listAccounts: () => service.listAccounts(),
-          switchAccount: (accountId) => service.switchAccount(accountId),
+          switchAccount: async (accountId) => {
+            const result = await service.switchAccount(accountId)
+            if (result.success) applyModelPresetForAccount(accountId)
+            return result
+          },
           refreshOne: (accountId) => service.refreshOne(accountId),
           refreshAll: () => service.refreshAll(),
           restartCodex: () => restartCodex(undefined, 'desktop')

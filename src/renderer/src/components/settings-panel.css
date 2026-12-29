@@ -97,7 +97,7 @@
   white-space: nowrap;
 }
 
-.animated-select-settings-locale {
+.animated-select-settings-locale-wrap {
   width: 200px;
 }
 
@@ -144,6 +144,26 @@
 
 .settings-notify-toggle.is-disabled input[type='checkbox'] {
   cursor: not-allowed;
+}
+
+.settings-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.settings-model-grid {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) 112px;
+  gap: 8px;
+  align-items: center;
+}
+
+.settings-model-label {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .settings-threshold-group {

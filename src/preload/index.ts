@@ -4,6 +4,7 @@ import type {
   AutoSwitchSettings,
   CodexTerminal,
   LoginMode,
+  ModelProfileSettings,
   QuotaViewMode,
   ResetNotificationSettings
 } from '@shared/types'
@@ -60,6 +61,10 @@ contextBridge.exposeInMainWorld('codexSwitcher', {
   getAutoWarmupSettings: () => ipcRenderer.invoke('settings:getAutoWarmup'),
   setAutoWarmupEnabled: (enabled: boolean) =>
     ipcRenderer.invoke('settings:setAutoWarmup', enabled),
+  getModelProfiles: () => ipcRenderer.invoke('settings:getModelProfiles'),
+  setModelProfiles: (patch: Partial<ModelProfileSettings>) =>
+    ipcRenderer.invoke('settings:setModelProfiles', patch),
+  getModelCatalog: () => ipcRenderer.invoke('settings:getModelCatalog'),
   getProxyUrl: () => ipcRenderer.invoke('settings:getProxyUrl'),
   setProxyUrl: (proxyUrl: string) => ipcRenderer.invoke('settings:setProxyUrl', proxyUrl),
   getPaths: () => ipcRenderer.invoke('paths:get'),

@@ -147,6 +147,8 @@ describe('local-api helpers', () => {
     expect(prompt).toContain('--cli switch-best --refresh --exclude-current')
     expect(prompt).toContain('--cli restart')
     expect(prompt).toContain('workspaceName')
+    expect(prompt).toContain('config.toml')
+    expect(prompt).toContain('model_reasoning_effort')
   })
 })
 

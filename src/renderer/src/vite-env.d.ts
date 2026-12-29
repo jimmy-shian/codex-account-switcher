@@ -15,6 +15,8 @@ import type {
   ImportAuthJsonSummary,
   LiveSessionInfo,
   LoginMode,
+  ModelCatalogSnapshot,
+  ModelProfileSettings,
   PathsSnapshot,
   QuotaViewMode,
   ResetNotificationSettings,
@@ -53,6 +55,7 @@ export interface WarmupOneResponse extends ListResult {
 }
 
 declare global {
+  const __APP_VERSION__: string
   interface Window {
     codexSwitcher: {
       listAccounts: () => Promise<ListResult>
@@ -88,6 +91,9 @@ declare global {
       setAutoSwitchSettings: (patch: Partial<AutoSwitchSettings>) => Promise<AutoSwitchSettings>
       getAutoWarmupSettings: () => Promise<AutoWarmupSettings>
       setAutoWarmupEnabled: (enabled: boolean) => Promise<AutoWarmupSettings>
+      getModelProfiles: () => Promise<ModelProfileSettings>
+      setModelProfiles: (patch: Partial<ModelProfileSettings>) => Promise<ModelProfileSettings>
+      getModelCatalog: () => Promise<ModelCatalogSnapshot>
       getProxyUrl: () => Promise<string>
       setProxyUrl: (proxyUrl: string) => Promise<string>
       getPaths: () => Promise<PathsSnapshot>

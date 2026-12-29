@@ -9,9 +9,14 @@ import {
   type AutoSwitchSettings,
   type AutoWarmupSettings,
   type CodexTerminal,
+  type ModelProfileSettings,
   type QuotaViewMode,
   type ResetNotificationSettings
 } from '@shared/types'
+import {
+  DEFAULT_MODEL_PROFILE_SETTINGS,
+  normalizeModelProfileSettings
+} from '@shared/model-config'
 import {
   DEFAULT_AUTO_WARMUP_SETTINGS,
   normalizeAutoWarmupLastResetAt,
@@ -51,6 +56,7 @@ interface SettingsFile {
   autoWarmupLastResetAt?: Record<string, number>
   autoWarmupCooldownUntil?: Record<string, number>
   autoWarmupLastWeeklyResetAt?: Record<string, number>
+  modelProfiles?: ModelProfileSettings
 }
 
 const DEFAULT_LOCALE: UiLocale = 'zh-CN'
@@ -116,6 +122,10 @@ function writeSettings(patch: Partial<SettingsFile>): void {
     autoWarmupLastResetAt: normalizeAutoWarmupLastResetAt(current.autoWarmupLastResetAt),
     autoWarmupCooldownUntil: normalizeAutoWarmupLastResetAt(current.autoWarmupCooldownUntil),
     autoWarmupLastWeeklyResetAt: normalizeAutoWarmupLastResetAt(current.autoWarmupLastWeeklyResetAt),
+    modelProfiles:
+      current.modelProfiles === undefined
+        ? normalizeModelProfileSettings(DEFAULT_MODEL_PROFILE_SETTINGS)
+        : normalizeModelProfileSettings(current.modelProfiles),
     ...patch
   }
   try {
@@ -365,6 +375,22 @@ export function removeAutoWarmupAccount(accountId: string): void {
     autoWarmupCooldownUntil: nextCooldown,
     autoWarmupLastWeeklyResetAt: nextWeekly
   })
+}
+
+export function getModelProfileSettings(): ModelProfileSettings {
+  const parsed = readSettings()
+  return normalizeModelProfileSettings(parsed.modelProfiles)
+}
+
+export function setModelProfileSettings(patch: Partial<ModelProfileSettings>): ModelProfileSettings {
+  const current = getModelProfileSettings()
+  const next = normalizeModelProfileSettings({
+    enabled: patch.enabled ?? current.enabled,
+    paid: patch.paid ?? current.paid,
+    free: patch.free ?? current.free
+  })
+  writeSettings({ modelProfiles: next })
+  return next
 }
 
 /** main process 直接顯示的文案（視窗標題、系統對話框）走這裡 */

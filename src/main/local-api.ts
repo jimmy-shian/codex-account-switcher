@@ -176,8 +176,10 @@ export function buildAgentPrompt(exePath: string): string {
     '【AI 無縫切換流程】',
     '1. 遇到額度耗盡、限流或需切到最高額度帳號時，直接執行 --cli switch-best --refresh --exclude-current。',
     '2. 若使用者指定特定信箱、方案或 Workspace，先執行 --cli list 取得唯一 id，再執行 --cli switch <id>。',
-    '3. 切換會自動寫入 ~/.codex/auth.json 並對齊 Workspace 憑證：新啟動的 Codex CLI 指令會直接生效；若你是外部 Agent 且需立即套用至執行中的 Codex 桌面版，才加上 --restart。若你正於 Codex 桌面版內部執行，切勿加 --restart 以免中斷自身工作階段。',
-    '4. 執行後驗證 ok === true，再向使用者回報切換後的 email、planType、workspaceName 與 remainingPercent；若 ok === false，直接回報失敗原因，不要重複盲試。'
+    '3. 切換會原子寫入 ~/.codex/auth.json（舊 auth.json.bak.* 自動只保留最新 5 份）、對齊 Workspace 憑證，並依方案（付費／免費）同步更新 ~/.codex/config.toml 的 model 與 model_reasoning_effort（需於設定開啟「模型預設」）。',
+    '4. 新啟動的 Codex CLI 指令會直接讀取新帳號與模型設定；若你是外部 Agent 且需立即套用至可見的 Codex 桌面版視窗，才加上 --restart（僅重啟桌面版，不影響獨立 CLI）。若你正於 Codex 桌面版內部執行，切勿加 --restart 以免中斷自身工作階段。',
+    '5. 桌面版常駐時本機會即時監控 ~/.codex/sessions 的 usage_limit_exceeded 與 100% 用量訊號，自動依「付費優先、FREE 30 天額度 <= 48h 提權」切換並支援 5h 自動預熱。',
+    '6. 執行後驗證 ok === true，再向使用者回報切換後的 email、planType、workspaceName 與 remainingPercent；若 ok === false，直接回報失敗原因，不要重複盲試。'
   ].join('\n')
 }
 

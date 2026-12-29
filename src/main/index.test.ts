@@ -107,6 +107,16 @@ vi.mock('./paths', () => ({
   getCodexDir: () => process.cwd(),
   invalidateCodexExeCache: vi.fn()
 }))
+vi.mock('./codex-config', () => ({
+  applyModelPresetToCodexConfig: vi.fn(() => true),
+  readModelCatalog: vi.fn(() => ({
+    models: [
+      { slug: 'gpt-6.3-astra', reasoningEfforts: ['low', 'medium', 'high', 'ultra'] },
+      { slug: 'gpt-6-luna', reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'] }
+    ],
+    reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+  }))
+}))
 vi.mock('./settings', () => ({
   getAutoSwitchSettings: () => mocks.autoSwitchSettings,
   getAutoWarmupSettings: () => mocks.autoWarmupSettings,
@@ -117,6 +127,12 @@ vi.mock('./settings', () => ({
   markAutoWarmupResetHandled: mocks.markAutoWarmupResetHandled,
   setAutoWarmupCooldown: mocks.setAutoWarmupCooldown,
   removeAutoWarmupAccount: vi.fn(),
+  getModelProfileSettings: () => ({
+    enabled: true,
+    paid: { model: 'gpt-6.3-astra', reasoningEffort: 'ultra' },
+    free: { model: 'gpt-6-luna', reasoningEffort: 'high' }
+  }),
+  setModelProfileSettings: vi.fn((patch: unknown) => patch),
   setAutoSwitchSettings: vi.fn((patch: { enabled?: boolean; includeFree?: boolean }) => ({
     ...mocks.autoSwitchSettings,
     ...patch

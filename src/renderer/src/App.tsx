@@ -4,12 +4,19 @@ import type {
   AutoSwitchSettings,
   LiveSessionInfo,
   LoginMode,
+  ModelCatalogSnapshot,
+  ModelProfileSettings,
   QuotaViewMode,
   ResetNotificationSettings,
   SavedAccount
 } from '@shared/types'
 import { DEFAULT_AUTO_SWITCH_SETTINGS, normalizeAutoSwitchSettings } from '@shared/auto-switch'
 import { DEFAULT_AUTO_WARMUP_SETTINGS, normalizeAutoWarmupSettings } from '@shared/auto-warmup'
+import {
+  DEFAULT_MODEL_PROFILE_SETTINGS,
+  EMPTY_MODEL_CATALOG,
+  normalizeModelProfileSettings
+} from '@shared/model-config'
 import { isQuotaViewMode } from '@shared/types'
 import { getNearestResetTs, getQuotaDisplayWindows } from '@shared/quota-summary'
 import {
@@ -55,6 +62,9 @@ export default function App() {
   const [resetNotify, setResetNotify] = useState<ResetNotificationSettings>(DEFAULT_RESET_NOTIFY_SETTINGS)
   const [autoSwitch, setAutoSwitch] = useState<AutoSwitchSettings>(DEFAULT_AUTO_SWITCH_SETTINGS)
   const [autoWarmupEnabled, setAutoWarmupEnabled] = useState<boolean>(DEFAULT_AUTO_WARMUP_SETTINGS.enabled)
+  const [modelProfiles, setModelProfiles] = useState<ModelProfileSettings>(DEFAULT_MODEL_PROFILE_SETTINGS)
+  const [modelCatalog, setModelCatalog] = useState<ModelCatalogSnapshot>(EMPTY_MODEL_CATALOG)
+  const [modelProfilesSaving, setModelProfilesSaving] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [quotaViewMode, setQuotaViewMode] = useState<QuotaViewMode>('both')
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
@@ -141,6 +151,12 @@ export default function App() {
         return
       }
       try {
+        const savedProfiles = await window.codexSwitcher.getModelProfiles()
+        setModelProfiles(normalizeModelProfileSettings(savedProfiles))
+      } catch {
+        return
+      }
+      try {
         const pendingPage = await window.codexSwitcher.consumePendingNavigate()
         if (pendingPage === 'accounts' || pendingPage === 'resets') setActivePage(pendingPage)
       } catch {
@@ -177,6 +193,17 @@ export default function App() {
     return () => window.clearInterval(timer)
   }, [activePage])
 
+  const refreshModelCatalog = useCallback(async () => {
+    try {
+      const catalog = await window.codexSwitcher.getModelCatalog()
+      if (catalog && Array.isArray(catalog.models) && Array.isArray(catalog.reasoningEfforts)) {
+        setModelCatalog(catalog)
+      }
+    } catch {
+      return
+    }
+  }, [])
+
   const applyListState = useCallback((r: ListResult) => {
     setAccounts(r.accounts)
     setActiveId(r.activeAccountId)
@@ -187,7 +214,10 @@ export default function App() {
     const loadAccounts = async () => {
       try {
         const list = await window.codexSwitcher.listAccounts()
-        if (!disposed) applyListState(list)
+        if (!disposed) {
+          applyListState(list)
+          void refreshModelCatalog()
+        }
       } catch (e) {
         if (!disposed) showError(e)
       }
@@ -198,7 +228,7 @@ export default function App() {
       disposed = true
       stopListening()
     }
-  }, [applyListState, showError])
+  }, [applyListState, refreshModelCatalog, showError])
 
   useEffect(() => {
     if (!warmupConfirm) return
@@ -317,6 +347,20 @@ export default function App() {
       setAutoWarmupEnabled(normalizeAutoWarmupSettings(saved).enabled)
     } catch (e) {
       showError(e)
+    }
+  }
+
+  const onSaveModelProfiles = async () => {
+    setModelProfilesSaving(true)
+    try {
+      const saved = await window.codexSwitcher.setModelProfiles(modelProfiles)
+      setModelProfiles(normalizeModelProfileSettings(saved))
+      void refreshModelCatalog()
+      showToast(t('已保存'))
+    } catch (e) {
+      showError(e)
+    } finally {
+      setModelProfilesSaving(false)
     }
   }
 
@@ -617,7 +661,10 @@ export default function App() {
         t={t}
         onChangePage={setActivePage}
         onChangeFilter={setQuotaFilter}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => {
+          setSettingsOpen(true)
+          void refreshModelCatalog()
+        }}
         onAdd={() => openLoginModal()}
         onRefreshAll={() => void onRefreshAll()}
         onImportLive={() => void onImportLive()}
@@ -746,6 +793,9 @@ export default function App() {
         resetNotify={resetNotify}
         autoSwitch={autoSwitch}
         autoWarmupEnabled={autoWarmupEnabled}
+        modelProfiles={modelProfiles}
+        modelCatalog={modelCatalog}
+        modelProfilesSaving={modelProfilesSaving}
         hasAccounts={accounts.length > 0}
         t={t}
         onClose={() => setSettingsOpen(false)}
@@ -756,6 +806,8 @@ export default function App() {
         onChangeResetNotify={(patch) => void onChangeResetNotify(patch)}
         onChangeAutoSwitch={(patch) => void onChangeAutoSwitch(patch)}
         onChangeAutoWarmup={(enabled) => void onChangeAutoWarmup(enabled)}
+        onChangeModelProfiles={setModelProfiles}
+        onSaveModelProfiles={() => void onSaveModelProfiles()}
         onImportAuthJson={() => void onImportAuthJson()}
         onExportAuthJson={() => void onExportAuthJson()}
       />

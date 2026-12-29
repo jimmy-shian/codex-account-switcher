@@ -73,6 +73,27 @@ export interface AutoWarmupSettings {
   lastWeeklyResetAt: Record<string, number>
 }
 
+export interface CodexModelPreset {
+  model: string
+  reasoningEffort: string
+}
+
+export interface ModelProfileSettings {
+  enabled: boolean
+  paid: CodexModelPreset
+  free: CodexModelPreset
+}
+
+export interface ModelCatalogEntry {
+  slug: string
+  reasoningEfforts: string[]
+}
+
+export interface ModelCatalogSnapshot {
+  models: ModelCatalogEntry[]
+  reasoningEfforts: string[]
+}
+
 export interface ResetNoticeEvent {
   key: string
   accountId: string

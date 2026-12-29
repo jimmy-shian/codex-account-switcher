@@ -107,7 +107,10 @@ export const Toolbar = memo(function Toolbar({
   return (
     <header className="toolbar">
       <div className="toolbar-left">
-        <span className="toolbar-title">{t('Codex 切号器')}</span>
+        <span className="toolbar-title">
+          {t('Codex 切号器')}
+          <span className="toolbar-version">v{__APP_VERSION__}</span>
+        </span>
         <nav className="view-tabs" aria-label={t('页面')}>
           <button
             type="button"

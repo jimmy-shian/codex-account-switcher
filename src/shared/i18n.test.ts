@@ -39,6 +39,10 @@ describe('i18n', () => {
     expect(toTraditional('总剩余')).toBe('總剩餘')
     expect(toTraditional('5h 自动预热')).toBe('5h 自動預熱')
     expect(toTraditional('5h 预热')).toBe('5h 預熱')
+    expect(toTraditional('模型预设')).toBe('模型預設')
+    expect(toTraditional('切换时套用')).toBe('切換時套用')
+    expect(toTraditional('付费')).toBe('付費')
+    expect(toTraditional('免费')).toBe('免費')
   })
 
   it('重複轉換不會二次替換', () => {

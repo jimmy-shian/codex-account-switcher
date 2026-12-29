@@ -2,9 +2,15 @@ import { useEffect, useRef } from 'react'
 import { UI_LOCALE_LABELS, UI_LOCALES, type UiLocale } from '@shared/i18n'
 import { AVAILABLE_RESET_NOTIFY_THRESHOLDS, formatThresholdLabel } from '@shared/reset-notify'
 import { THEME_MODES, themeModeLabel, type ThemeMode } from '@shared/theme'
-import type { AutoSwitchSettings, ResetNotificationSettings } from '@shared/types'
+import { resolveEffortOptions } from '@shared/model-config'
+import type {
+  AutoSwitchSettings,
+  ModelCatalogSnapshot,
+  ModelProfileSettings,
+  ResetNotificationSettings
+} from '@shared/types'
 import type { TFn } from '../types'
-import { AnimatedSelect, type AnimatedSelectOption } from './AnimatedSelect'
+import { AnimatedComboBox, AnimatedSelect, type AnimatedSelectOption } from './AnimatedSelect'
 import './settings-panel.css'
 
 export function SettingsPanel({
@@ -16,6 +22,9 @@ export function SettingsPanel({
   resetNotify,
   autoSwitch,
   autoWarmupEnabled,
+  modelProfiles,
+  modelCatalog,
+  modelProfilesSaving,
   hasAccounts,
   t,
   onClose,
@@ -26,6 +35,8 @@ export function SettingsPanel({
   onChangeResetNotify,
   onChangeAutoSwitch,
   onChangeAutoWarmup,
+  onChangeModelProfiles,
+  onSaveModelProfiles,
   onImportAuthJson,
   onExportAuthJson
 }: {
@@ -37,6 +48,9 @@ export function SettingsPanel({
   resetNotify: ResetNotificationSettings
   autoSwitch: AutoSwitchSettings
   autoWarmupEnabled: boolean
+  modelProfiles: ModelProfileSettings
+  modelCatalog: ModelCatalogSnapshot
+  modelProfilesSaving: boolean
   hasAccounts: boolean
   t: TFn
   onClose: () => void
@@ -47,6 +61,8 @@ export function SettingsPanel({
   onChangeResetNotify: (patch: Partial<ResetNotificationSettings>) => void
   onChangeAutoSwitch: (patch: Partial<AutoSwitchSettings>) => void
   onChangeAutoWarmup: (enabled: boolean) => void
+  onChangeModelProfiles: (next: ModelProfileSettings) => void
+  onSaveModelProfiles: () => void
   onImportAuthJson: () => void
   onExportAuthJson: () => void
 }) {
@@ -55,7 +71,7 @@ export function SettingsPanel({
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape' && !e.defaultPrevented) onClose()
     }
     window.addEventListener('keydown', onKey)
     // 聚焦首個選項，關閉後焦點由呼叫端處理
@@ -73,6 +89,9 @@ export function SettingsPanel({
     value: item,
     label: UI_LOCALE_LABELS[item]
   }))
+  const modelOptions = modelCatalog.models.map((item) => item.slug)
+  const paidEffortOptions = resolveEffortOptions(modelCatalog, modelProfiles.paid.model)
+  const freeEffortOptions = resolveEffortOptions(modelCatalog, modelProfiles.free.model)
 
   return (
     <div className="modal-back" onClick={(e) => {
@@ -107,7 +126,7 @@ export function SettingsPanel({
         <div className="settings-section">
           <div className="settings-section-title">{t('语言')}</div>
           <AnimatedSelect
-            className="animated-select-settings-locale"
+            wrapperClassName="animated-select-settings-locale-wrap"
             ariaLabel={t('语言')}
             value={locale}
             options={localeOptions}
@@ -162,6 +181,95 @@ export function SettingsPanel({
               />
               <span>{t('5h 预热')}</span>
             </label>
+          </div>
+        </div>
+
+        <div className="settings-section">
+          <div className="settings-section-head">
+            <div className="settings-section-title">{t('模型预设')}</div>
+            <button
+              type="button"
+              className="btn btn-sm btn-toolbar settings-proxy-btn"
+              disabled={modelProfilesSaving}
+              onClick={onSaveModelProfiles}
+            >
+              {modelProfilesSaving ? t('保存中…') : t('保存')}
+            </button>
+          </div>
+          <label className="settings-notify-toggle">
+            <input
+              type="checkbox"
+              checked={modelProfiles.enabled}
+              onChange={(e) =>
+                onChangeModelProfiles({
+                  ...modelProfiles,
+                  enabled: e.target.checked
+                })
+              }
+            />
+            <span>{t('切换时套用')}</span>
+          </label>
+          <div className="settings-model-grid">
+            <span className="settings-model-label">{t('付费')}</span>
+            <AnimatedComboBox
+              wrapperClassName="animated-select-compact"
+              disabled={!modelProfiles.enabled}
+              value={modelProfiles.paid.model}
+              options={modelOptions}
+              placeholder={t('模型')}
+              ariaLabel={`${t('付费')} ${t('模型')}`}
+              onChange={(value) =>
+                onChangeModelProfiles({
+                  ...modelProfiles,
+                  paid: { ...modelProfiles.paid, model: value }
+                })
+              }
+            />
+            <AnimatedComboBox
+              wrapperClassName="animated-select-compact"
+              align="right"
+              disabled={!modelProfiles.enabled}
+              value={modelProfiles.paid.reasoningEffort}
+              options={paidEffortOptions}
+              placeholder={t('思考')}
+              ariaLabel={`${t('付费')} ${t('思考')}`}
+              onChange={(value) =>
+                onChangeModelProfiles({
+                  ...modelProfiles,
+                  paid: { ...modelProfiles.paid, reasoningEffort: value }
+                })
+              }
+            />
+            <span className="settings-model-label">{t('免费')}</span>
+            <AnimatedComboBox
+              wrapperClassName="animated-select-compact"
+              disabled={!modelProfiles.enabled}
+              value={modelProfiles.free.model}
+              options={modelOptions}
+              placeholder={t('模型')}
+              ariaLabel={`${t('免费')} ${t('模型')}`}
+              onChange={(value) =>
+                onChangeModelProfiles({
+                  ...modelProfiles,
+                  free: { ...modelProfiles.free, model: value }
+                })
+              }
+            />
+            <AnimatedComboBox
+              wrapperClassName="animated-select-compact"
+              align="right"
+              disabled={!modelProfiles.enabled}
+              value={modelProfiles.free.reasoningEffort}
+              options={freeEffortOptions}
+              placeholder={t('思考')}
+              ariaLabel={`${t('免费')} ${t('思考')}`}
+              onChange={(value) =>
+                onChangeModelProfiles({
+                  ...modelProfiles,
+                  free: { ...modelProfiles.free, reasoningEffort: value }
+                })
+              }
+            />
           </div>
         </div>
 

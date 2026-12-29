@@ -188,6 +188,13 @@ body {
   color: var(--toolbar-title);
 }
 
+.toolbar-version {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
 .btn {
   padding: 7px 12px;
   border-radius: 8px;
