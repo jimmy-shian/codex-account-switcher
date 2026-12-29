@@ -26,14 +26,22 @@ const mocks = vi.hoisted(() => ({
     message: 'ok'
   })),
   autoSwitchSettings: { enabled: false, includeFree: false },
-  autoWarmupSettings: { enabled: true, lastResetAt: {} as Record<string, number>, cooldownUntil: {} as Record<string, number> },
+  autoWarmupSettings: {
+    enabled: true,
+    lastResetAt: {} as Record<string, number>,
+    cooldownUntil: {} as Record<string, number>,
+    lastWeeklyResetAt: {} as Record<string, number>
+  },
   markAutoWarmupResetHandled: vi.fn((accountId: string, resetsAt: number) => {
     if ((mocks.autoWarmupSettings.lastResetAt[accountId] ?? 0) < resetsAt) {
       mocks.autoWarmupSettings.lastResetAt[accountId] = resetsAt
     }
   }),
-  setAutoWarmupCooldown: vi.fn((accountId: string, cooldownUntil: number) => {
+  setAutoWarmupCooldown: vi.fn((accountId: string, cooldownUntil: number, weeklyResetAt?: number | null) => {
     mocks.autoWarmupSettings.cooldownUntil[accountId] = cooldownUntil
+    if (typeof weeklyResetAt === 'number' && weeklyResetAt > 0) {
+      mocks.autoWarmupSettings.lastWeeklyResetAt[accountId] = weeklyResetAt
+    }
   })
 }))
 
@@ -135,6 +143,7 @@ describe('main process lifecycle', () => {
     mocks.autoWarmupSettings.enabled = true
     mocks.autoWarmupSettings.lastResetAt = {}
     mocks.autoWarmupSettings.cooldownUntil = {}
+    mocks.autoWarmupSettings.lastWeeklyResetAt = {}
     mocks.windows.length = 0
     originalExitListeners = process.listeners('exit')
     vi.stubEnv('CODEX_DEBUG_REFRESH_ALL', '')

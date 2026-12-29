@@ -4,7 +4,8 @@ import type { AutoWarmupSettings, QuotaWindow, SavedAccount } from './types'
 export const DEFAULT_AUTO_WARMUP_SETTINGS: AutoWarmupSettings = {
   enabled: true,
   lastResetAt: {},
-  cooldownUntil: {}
+  cooldownUntil: {},
+  lastWeeklyResetAt: {}
 }
 
 export const AUTO_WARMUP_MAX_STALE_SEC = 6 * 3600
@@ -33,14 +34,21 @@ export function normalizeAutoWarmupSettings(value: unknown): AutoWarmupSettings 
     return {
       enabled: DEFAULT_AUTO_WARMUP_SETTINGS.enabled,
       lastResetAt: {},
-      cooldownUntil: {}
+      cooldownUntil: {},
+      lastWeeklyResetAt: {}
     }
   }
-  const obj = value as { enabled?: unknown; lastResetAt?: unknown; cooldownUntil?: unknown }
+  const obj = value as {
+    enabled?: unknown
+    lastResetAt?: unknown
+    cooldownUntil?: unknown
+    lastWeeklyResetAt?: unknown
+  }
   return {
     enabled: typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_AUTO_WARMUP_SETTINGS.enabled,
     lastResetAt: normalizeAutoWarmupLastResetAt(obj.lastResetAt),
-    cooldownUntil: normalizeAutoWarmupLastResetAt(obj.cooldownUntil)
+    cooldownUntil: normalizeAutoWarmupLastResetAt(obj.cooldownUntil),
+    lastWeeklyResetAt: normalizeAutoWarmupLastResetAt(obj.lastWeeklyResetAt)
   }
 }
 
@@ -53,6 +61,7 @@ export type FiveHourWarmupReason = 'expired' | 'unused'
 export interface DueFiveHourWarmup {
   account: SavedAccount
   resetsAt: number | null
+  weeklyResetAt: number | null
   reason: FiveHourWarmupReason
 }
 
@@ -64,6 +73,12 @@ function getRawFiveHourWindow(account: SavedAccount): QuotaWindow | null {
   return null
 }
 
+export function getWeeklyResetTs(account: SavedAccount): number | null {
+  const display = getQuotaDisplayWindows(account.lastQuotaSnapshot, 'zh-CN')
+  if (!display.sevenDay.provided) return null
+  return normalizeTs(display.sevenDay.resetsAt)
+}
+
 export function getFiveHourResetTs(account: SavedAccount): number | null {
   const raw = getRawFiveHourWindow(account)
   if (!raw) return null
@@ -72,10 +87,12 @@ export function getFiveHourResetTs(account: SavedAccount): number | null {
 
 export function getFiveHourWarmupReason(
   account: SavedAccount,
-  settings: Pick<AutoWarmupSettings, 'lastResetAt' | 'cooldownUntil'>,
+  settings: Pick<AutoWarmupSettings, 'lastResetAt' | 'cooldownUntil'> & {
+    lastWeeklyResetAt?: Record<string, number>
+  },
   nowSec: number,
   maxStaleSec = AUTO_WARMUP_MAX_STALE_SEC
-): { reason: FiveHourWarmupReason; resetsAt: number | null } | null {
+): { reason: FiveHourWarmupReason; resetsAt: number | null; weeklyResetAt: number | null } | null {
   if (!isAccountEligibleForAutoWarmup(account.status)) return null
   const rawFiveHour = getRawFiveHourWindow(account)
   if (!rawFiveHour) return null
@@ -84,14 +101,22 @@ export function getFiveHourWarmupReason(
     return null
   }
   const resetsAt = normalizeTs(rawFiveHour.resetsAt)
+  const weeklyResetAt = getWeeklyResetTs(account)
+  const prevWeeklyResetAt = settings.lastWeeklyResetAt?.[account.id]
+  const weeklyCycleChanged =
+    weeklyResetAt != null && prevWeeklyResetAt !== undefined && prevWeeklyResetAt !== weeklyResetAt
+
   if (resetsAt != null && resetsAt <= nowSec) {
     if (nowSec - resetsAt > maxStaleSec) return null
     if ((settings.lastResetAt[account.id] ?? 0) >= resetsAt) return null
-    return { reason: 'expired', resetsAt }
+    return { reason: 'expired', resetsAt, weeklyResetAt }
   }
   if (rawFiveHour.usedPercent === 0) {
-    if ((settings.cooldownUntil[account.id] ?? 0) > nowSec) return null
-    return { reason: 'unused', resetsAt }
+    const missingWeeklyRecordOnReset = weeklyResetAt != null && prevWeeklyResetAt === undefined
+    if (!weeklyCycleChanged && !missingWeeklyRecordOnReset && (settings.cooldownUntil[account.id] ?? 0) > nowSec) {
+      return null
+    }
+    return { reason: 'unused', resetsAt, weeklyResetAt }
   }
   return null
 }
@@ -101,11 +126,28 @@ export function isFiveHourResetDue(
   lastResetAt: Record<string, number>,
   nowSec: number,
   maxStaleSec = AUTO_WARMUP_MAX_STALE_SEC,
-  cooldownUntil: Record<string, number> = {}
+  cooldownUntil: Record<string, number> = {},
+  lastWeeklyResetAt: Record<string, number> = {}
 ): number | null {
-  const hit = getFiveHourWarmupReason(account, { lastResetAt, cooldownUntil }, nowSec, maxStaleSec)
+  const hit = getFiveHourWarmupReason(
+    account,
+    { lastResetAt, cooldownUntil, lastWeeklyResetAt },
+    nowSec,
+    maxStaleSec
+  )
   if (!hit) return null
   return hit.resetsAt ?? nowSec
+}
+
+export function resolveWarmupSuccessCooldown(
+  account: SavedAccount | null | undefined,
+  doneSec: number
+): number {
+  const resetsAt = account ? getFiveHourResetTs(account) : null
+  if (resetsAt != null && resetsAt > doneSec && resetsAt <= doneSec + AUTO_WARMUP_SUCCESS_COOLDOWN_SEC + 60) {
+    return resetsAt
+  }
+  return doneSec + AUTO_WARMUP_SUCCESS_COOLDOWN_SEC
 }
 
 export function collectDueFiveHourWarmupAccounts(
@@ -119,7 +161,12 @@ export function collectDueFiveHourWarmupAccounts(
   for (const account of accounts) {
     const hit = getFiveHourWarmupReason(account, settings, nowSec, maxStaleSec)
     if (!hit) continue
-    due.push({ account, resetsAt: hit.resetsAt, reason: hit.reason })
+    due.push({
+      account,
+      resetsAt: hit.resetsAt,
+      weeklyResetAt: hit.weeklyResetAt,
+      reason: hit.reason
+    })
   }
   return due.sort((a, b) => {
     const ta = a.resetsAt ?? Number.MAX_SAFE_INTEGER

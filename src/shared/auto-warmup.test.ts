@@ -44,17 +44,24 @@ describe('auto-warmup', () => {
   const now = 1_700_000_000
 
   it('normalizes invalid auto-warmup settings with enabled true by default', () => {
-    expect(normalizeAutoWarmupSettings(null)).toEqual({ enabled: true, lastResetAt: {}, cooldownUntil: {} })
+    expect(normalizeAutoWarmupSettings(null)).toEqual({
+      enabled: true,
+      lastResetAt: {},
+      cooldownUntil: {},
+      lastWeeklyResetAt: {}
+    })
     expect(
       normalizeAutoWarmupSettings({
         enabled: false,
         lastResetAt: { a: now, bad: -1, empty: 0 },
-        cooldownUntil: { b: now + 600, bad: 0 }
+        cooldownUntil: { b: now + 600, bad: 0 },
+        lastWeeklyResetAt: { c: now + 86400 }
       })
     ).toEqual({
       enabled: false,
       lastResetAt: { a: now },
-      cooldownUntil: { b: now + 600 }
+      cooldownUntil: { b: now + 600 },
+      lastWeeklyResetAt: { c: now + 86400 }
     })
   })
 
@@ -79,12 +86,21 @@ describe('auto-warmup', () => {
       })
     ]
 
-    const settings = { enabled: true, lastResetAt: { handled: now - 30 }, cooldownUntil: {} }
+    const settings = {
+      enabled: true,
+      lastResetAt: { handled: now - 30 },
+      cooldownUntil: {},
+      lastWeeklyResetAt: {}
+    }
     const due = collectDueFiveHourWarmupAccounts(accounts, settings, now)
     expect(due.map((item) => item.account.id)).toEqual(['due-1', 'due-2'])
 
     expect(
-      collectDueFiveHourWarmupAccounts(accounts, { enabled: false, lastResetAt: {}, cooldownUntil: {} }, now)
+      collectDueFiveHourWarmupAccounts(
+        accounts,
+        { enabled: false, lastResetAt: {}, cooldownUntil: {}, lastWeeklyResetAt: {} },
+        now
+      )
     ).toEqual([])
     expect(isFiveHourResetDue(makeAccount('next-cycle', 'plus', now - 5), { 'next-cycle': now - 18000 }, now)).toBe(
       now - 5
@@ -141,17 +157,38 @@ describe('auto-warmup', () => {
 
     expect(getFiveHourWarmupReason(unusedFloatingAccount, { lastResetAt: {}, cooldownUntil: {} }, now)).toEqual({
       reason: 'unused',
-      resetsAt: now + 18000
+      resetsAt: now + 18000,
+      weeklyResetAt: now + 86400
     })
     expect(getFiveHourWarmupReason(unusedSkewedResetAccount, { lastResetAt: {}, cooldownUntil: {} }, now)).toEqual({
       reason: 'unused',
-      resetsAt: now + 17000
+      resetsAt: now + 17000,
+      weeklyResetAt: now + 86400
     })
     expect(
-      getFiveHourWarmupReason(unusedFloatingAccount, { lastResetAt: {}, cooldownUntil: { 'float-1': now + 60 } }, now)
+      getFiveHourWarmupReason(
+        unusedFloatingAccount,
+        { lastResetAt: {}, cooldownUntil: { 'float-1': now + 60 }, lastWeeklyResetAt: { 'float-1': now + 86400 } },
+        now
+      )
     ).toBeNull()
     expect(
-      getFiveHourWarmupReason(unusedSkewedResetAccount, { lastResetAt: {}, cooldownUntil: { 'skewed-1': now + 60 } }, now)
+      getFiveHourWarmupReason(
+        unusedFloatingAccount,
+        { lastResetAt: {}, cooldownUntil: { 'float-1': now + 60 }, lastWeeklyResetAt: { 'float-1': now + 100 } },
+        now
+      )
+    ).toEqual({
+      reason: 'unused',
+      resetsAt: now + 18000,
+      weeklyResetAt: now + 86400
+    })
+    expect(
+      getFiveHourWarmupReason(
+        unusedSkewedResetAccount,
+        { lastResetAt: {}, cooldownUntil: { 'skewed-1': now + 60 }, lastWeeklyResetAt: { 'skewed-1': now + 86400 } },
+        now
+      )
     ).toBeNull()
     expect(getFiveHourWarmupReason(usedAccount, { lastResetAt: {}, cooldownUntil: {} }, now)).toBeNull()
     expect(getFiveHourWarmupReason(exhaustedWeeklyAccount, { lastResetAt: {}, cooldownUntil: {} }, now)).toBeNull()

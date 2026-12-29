@@ -49,9 +49,10 @@ import {
 import { isAccountQuotaExhausted, isAutoSwitchSourcePlan, pickNearestAvailableAccount } from '@shared/auto-switch'
 import {
   AUTO_WARMUP_FAILURE_COOLDOWN_SEC,
-  AUTO_WARMUP_SUCCESS_COOLDOWN_SEC,
   collectDueFiveHourWarmupAccounts,
-  getFiveHourWarmupReason
+  getFiveHourWarmupReason,
+  getWeeklyResetTs,
+  resolveWarmupSuccessCooldown
 } from '@shared/auto-warmup'
 import { isUiLocale } from '@shared/i18n'
 import { planBadgeText } from '@shared/quota-summary'
@@ -226,14 +227,27 @@ async function maybeAutoWarmupFiveHour(nowSec = Math.floor(Date.now() / 1000)): 
         } else if (item.reason === 'expired' && item.resetsAt != null) {
           markAutoWarmupResetHandled(item.account.id, item.resetsAt)
         }
-        setAutoWarmupCooldown(item.account.id, checkNowSec + AUTO_WARMUP_FAILURE_COOLDOWN_SEC)
+        setAutoWarmupCooldown(
+          item.account.id,
+          checkNowSec + AUTO_WARMUP_FAILURE_COOLDOWN_SEC,
+          stillNeeded.weeklyResetAt
+        )
         const result = await service.warmupOne(item.account.id)
         const doneSec = Math.floor(Date.now() / 1000)
+        const doneWeeklyResetAt = getWeeklyResetTs(result.account) ?? stillNeeded.weeklyResetAt
         if (result.mode === 'warmed') {
-          setAutoWarmupCooldown(item.account.id, doneSec + AUTO_WARMUP_SUCCESS_COOLDOWN_SEC)
+          setAutoWarmupCooldown(
+            item.account.id,
+            resolveWarmupSuccessCooldown(result.account, doneSec),
+            doneWeeklyResetAt
+          )
           warmed += 1
         } else {
-          setAutoWarmupCooldown(item.account.id, doneSec + AUTO_WARMUP_FAILURE_COOLDOWN_SEC)
+          setAutoWarmupCooldown(
+            item.account.id,
+            doneSec + AUTO_WARMUP_FAILURE_COOLDOWN_SEC,
+            doneWeeklyResetAt
+          )
           failed += 1
         }
       } catch {
@@ -241,7 +255,11 @@ async function maybeAutoWarmupFiveHour(nowSec = Math.floor(Date.now() / 1000)): 
         if (item.reason === 'expired' && item.resetsAt != null) {
           markAutoWarmupResetHandled(item.account.id, item.resetsAt)
         }
-        setAutoWarmupCooldown(item.account.id, Math.max(attemptNowSec, failSec) + AUTO_WARMUP_FAILURE_COOLDOWN_SEC)
+        setAutoWarmupCooldown(
+          item.account.id,
+          Math.max(attemptNowSec, failSec) + AUTO_WARMUP_FAILURE_COOLDOWN_SEC,
+          item.weeklyResetAt
+        )
         failed += 1
       }
     }
@@ -731,7 +749,12 @@ function registerIpc(): void {
   ipcMain.handle('accounts:warmupOne', async (_e, accountId: string) => {
     const result = await service.warmupOne(accountId)
     if (result.mode === 'warmed') {
-      setAutoWarmupCooldown(accountId, Math.floor(Date.now() / 1000) + AUTO_WARMUP_SUCCESS_COOLDOWN_SEC)
+      const doneSec = Math.floor(Date.now() / 1000)
+      setAutoWarmupCooldown(
+        accountId,
+        resolveWarmupSuccessCooldown(result.account, doneSec),
+        getWeeklyResetTs(result.account)
+      )
     }
     return {
       ...getAccountsListAndCache(),

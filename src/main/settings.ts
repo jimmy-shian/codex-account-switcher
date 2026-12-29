@@ -50,6 +50,7 @@ interface SettingsFile {
   autoWarmup5hEnabled?: boolean
   autoWarmupLastResetAt?: Record<string, number>
   autoWarmupCooldownUntil?: Record<string, number>
+  autoWarmupLastWeeklyResetAt?: Record<string, number>
 }
 
 const DEFAULT_LOCALE: UiLocale = 'zh-CN'
@@ -114,6 +115,7 @@ function writeSettings(patch: Partial<SettingsFile>): void {
         : DEFAULT_AUTO_WARMUP_SETTINGS.enabled,
     autoWarmupLastResetAt: normalizeAutoWarmupLastResetAt(current.autoWarmupLastResetAt),
     autoWarmupCooldownUntil: normalizeAutoWarmupLastResetAt(current.autoWarmupCooldownUntil),
+    autoWarmupLastWeeklyResetAt: normalizeAutoWarmupLastResetAt(current.autoWarmupLastWeeklyResetAt),
     ...patch
   }
   try {
@@ -288,7 +290,8 @@ export function getAutoWarmupSettings(): AutoWarmupSettings {
   return normalizeAutoWarmupSettings({
     enabled: parsed.autoWarmup5hEnabled,
     lastResetAt: parsed.autoWarmupLastResetAt,
-    cooldownUntil: parsed.autoWarmupCooldownUntil
+    cooldownUntil: parsed.autoWarmupCooldownUntil,
+    lastWeeklyResetAt: parsed.autoWarmupLastWeeklyResetAt
   })
 }
 
@@ -297,12 +300,14 @@ export function setAutoWarmupEnabled(enabled: boolean): AutoWarmupSettings {
   const next: AutoWarmupSettings = {
     enabled: typeof enabled === 'boolean' ? enabled : current.enabled,
     lastResetAt: current.lastResetAt,
-    cooldownUntil: current.cooldownUntil
+    cooldownUntil: current.cooldownUntil,
+    lastWeeklyResetAt: current.lastWeeklyResetAt
   }
   writeSettings({
     autoWarmup5hEnabled: next.enabled,
     autoWarmupLastResetAt: next.lastResetAt,
-    autoWarmupCooldownUntil: next.cooldownUntil
+    autoWarmupCooldownUntil: next.cooldownUntil,
+    autoWarmupLastWeeklyResetAt: next.lastWeeklyResetAt
   })
   return next
 }
@@ -320,30 +325,45 @@ export function markAutoWarmupResetHandled(accountId: string, resetsAt: number):
   })
 }
 
-export function setAutoWarmupCooldown(accountId: string, cooldownUntilSec: number): void {
+export function setAutoWarmupCooldown(
+  accountId: string,
+  cooldownUntilSec: number,
+  weeklyResetAtSec?: number | null
+): void {
   if (!accountId || !Number.isFinite(cooldownUntilSec) || cooldownUntilSec <= 0) return
   const current = getAutoWarmupSettings()
   const normalized = Math.floor(cooldownUntilSec > 1e12 ? cooldownUntilSec / 1000 : cooldownUntilSec)
-  writeSettings({
+  const patch: Partial<SettingsFile> = {
     autoWarmupCooldownUntil: {
       ...current.cooldownUntil,
       [accountId]: normalized
     }
-  })
+  }
+  if (typeof weeklyResetAtSec === 'number' && Number.isFinite(weeklyResetAtSec) && weeklyResetAtSec > 0) {
+    patch.autoWarmupLastWeeklyResetAt = {
+      ...current.lastWeeklyResetAt,
+      [accountId]: Math.floor(weeklyResetAtSec > 1e12 ? weeklyResetAtSec / 1000 : weeklyResetAtSec)
+    }
+  }
+  writeSettings(patch)
 }
 
 export function removeAutoWarmupAccount(accountId: string): void {
   const current = getAutoWarmupSettings()
   const hasReset = accountId in current.lastResetAt
   const hasCooldown = accountId in current.cooldownUntil
-  if (!hasReset && !hasCooldown) return
+  const hasWeekly = accountId in current.lastWeeklyResetAt
+  if (!hasReset && !hasCooldown && !hasWeekly) return
   const nextReset = { ...current.lastResetAt }
   const nextCooldown = { ...current.cooldownUntil }
+  const nextWeekly = { ...current.lastWeeklyResetAt }
   delete nextReset[accountId]
   delete nextCooldown[accountId]
+  delete nextWeekly[accountId]
   writeSettings({
     autoWarmupLastResetAt: nextReset,
-    autoWarmupCooldownUntil: nextCooldown
+    autoWarmupCooldownUntil: nextCooldown,
+    autoWarmupLastWeeklyResetAt: nextWeekly
   })
 }
 

@@ -70,6 +70,7 @@ export interface AutoWarmupSettings {
   enabled: boolean
   lastResetAt: Record<string, number>
   cooldownUntil: Record<string, number>
+  lastWeeklyResetAt: Record<string, number>
 }
 
 export interface ResetNoticeEvent {
