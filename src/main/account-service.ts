@@ -1174,6 +1174,20 @@ export class AccountService {
     return acc
   }
 
+  applyLocalQuotaPatch(
+    accountId: string,
+    updater: (account: SavedAccount) => RefreshAccountPatch | null
+  ): { account: SavedAccount; changed: boolean } | null {
+    const store = loadStore()
+    const acc = store.accounts.find((a) => a.id === accountId)
+    if (!acc) return null
+    const patch = updater(acc)
+    if (!patch) return { account: acc, changed: false }
+    Object.assign(acc, patch)
+    saveStore(store)
+    return { account: acc, changed: true }
+  }
+
   private readMatchingLiveAuth(account: SavedAccount): string | null {
     try {
       const raw = fs.readFileSync(getLiveAuthPath(), 'utf8')

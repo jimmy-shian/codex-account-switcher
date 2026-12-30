@@ -327,9 +327,13 @@ export default function App() {
   }
 
   const onChangeAutoSwitch = async (patch: Partial<AutoSwitchSettings>) => {
+    const nextIncludeFree = patch.includeFree ?? autoSwitch.includeFree
     const optimistic = normalizeAutoSwitchSettings({
       enabled: patch.enabled ?? autoSwitch.enabled,
-      includeFree: patch.includeFree ?? autoSwitch.includeFree
+      includeFree: nextIncludeFree,
+      preferFree: nextIncludeFree ? (patch.preferFree ?? autoSwitch.preferFree) : false,
+      priorityAccountId:
+        patch.priorityAccountId !== undefined ? patch.priorityAccountId : autoSwitch.priorityAccountId
     })
     setAutoSwitch(optimistic)
     try {
@@ -803,6 +807,7 @@ export default function App() {
         modelProfiles={modelProfiles}
         modelCatalog={modelCatalog}
         modelProfilesSaving={modelProfilesSaving}
+        accounts={accounts}
         hasAccounts={accounts.length > 0}
         t={t}
         onClose={() => setSettingsOpen(false)}

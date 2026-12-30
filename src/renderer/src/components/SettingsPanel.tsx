@@ -3,11 +3,13 @@ import { UI_LOCALE_LABELS, UI_LOCALES, type UiLocale } from '@shared/i18n'
 import { AVAILABLE_RESET_NOTIFY_THRESHOLDS, formatThresholdLabel } from '@shared/reset-notify'
 import { THEME_MODES, themeModeLabel, type ThemeMode } from '@shared/theme'
 import { resolveEffortOptions } from '@shared/model-config'
+import { planBadgeText } from '@shared/quota-summary'
 import type {
   AutoSwitchSettings,
   ModelCatalogSnapshot,
   ModelProfileSettings,
-  ResetNotificationSettings
+  ResetNotificationSettings,
+  SavedAccount
 } from '@shared/types'
 import type { TFn } from '../types'
 import { AnimatedComboBox, AnimatedSelect, type AnimatedSelectOption } from './AnimatedSelect'
@@ -25,6 +27,7 @@ export function SettingsPanel({
   modelProfiles,
   modelCatalog,
   modelProfilesSaving,
+  accounts,
   hasAccounts,
   t,
   onClose,
@@ -51,6 +54,7 @@ export function SettingsPanel({
   modelProfiles: ModelProfileSettings
   modelCatalog: ModelCatalogSnapshot
   modelProfilesSaving: boolean
+  accounts: SavedAccount[]
   hasAccounts: boolean
   t: TFn
   onClose: () => void
@@ -92,6 +96,27 @@ export function SettingsPanel({
   const modelOptions = modelCatalog.models.map((item) => item.slug)
   const paidEffortOptions = resolveEffortOptions(modelCatalog, modelProfiles.paid.model)
   const freeEffortOptions = resolveEffortOptions(modelCatalog, modelProfiles.free.model)
+  const emailCounts = new Map<string, number>()
+  for (const account of accounts) {
+    const key = account.email.toLowerCase()
+    emailCounts.set(key, (emailCounts.get(key) ?? 0) + 1)
+  }
+  const priorityOptions: AnimatedSelectOption<string>[] = [
+    { value: '', label: t('无') },
+    ...accounts.map((account) => {
+      const plan = planBadgeText(account.lastQuotaSnapshot?.planType ?? account.planType)
+      const duplicate = (emailCounts.get(account.email.toLowerCase()) ?? 0) > 1
+      const ws = duplicate && account.workspaceName ? ` ${account.workspaceName}` : ''
+      return {
+        value: account.id,
+        label: `${account.email} ${plan}${ws}`.trim()
+      }
+    })
+  ]
+  const priorityValue =
+    autoSwitch.priorityAccountId && accounts.some((account) => account.id === autoSwitch.priorityAccountId)
+      ? autoSwitch.priorityAccountId
+      : ''
 
   return (
     <div className="modal-back" onClick={(e) => {
@@ -105,6 +130,7 @@ export function SettingsPanel({
           </button>
         </div>
 
+        <div className="modal-settings-body">
         <div className="settings-section">
           <div className="settings-section-title">{t('外观')}</div>
           <div className="settings-theme-group" role="radiogroup" aria-label={t('主题')}>
@@ -169,9 +195,24 @@ export function SettingsPanel({
               <input
                 type="checkbox"
                 checked={autoSwitch.includeFree}
-                onChange={(e) => onChangeAutoSwitch({ includeFree: e.target.checked })}
+                onChange={(e) =>
+                  onChangeAutoSwitch(
+                    e.target.checked
+                      ? { includeFree: true }
+                      : { includeFree: false, preferFree: false }
+                  )
+                }
               />
               <span>{t('纳入 Free')}</span>
+            </label>
+            <label className={`settings-notify-toggle${!autoSwitch.includeFree ? ' is-disabled' : ''}`}>
+              <input
+                type="checkbox"
+                disabled={!autoSwitch.includeFree}
+                checked={autoSwitch.includeFree && autoSwitch.preferFree}
+                onChange={(e) => onChangeAutoSwitch({ preferFree: e.target.checked })}
+              />
+              <span>{t('优先 Free')}</span>
             </label>
             <label className="settings-notify-toggle">
               <input
@@ -181,6 +222,17 @@ export function SettingsPanel({
               />
               <span>{t('5h 预热')}</span>
             </label>
+          </div>
+          <div className="settings-priority-row">
+            <span className="settings-model-label">{t('优先账号')}</span>
+            <AnimatedSelect
+              wrapperClassName="animated-select-compact"
+              ariaLabel={t('优先账号')}
+              disabled={!hasAccounts}
+              value={priorityValue}
+              options={priorityOptions}
+              onChange={(value) => onChangeAutoSwitch({ priorityAccountId: value || null })}
+            />
           </div>
         </div>
 
@@ -324,8 +376,9 @@ export function SettingsPanel({
             </button>
           </div>
         </div>
+        </div>
 
-        <div className="modal-actions">
+        <div className="modal-actions modal-settings-foot">
           <button type="button" className="btn btn-primary" onClick={onClose}>
             {t('完成')}
           </button>

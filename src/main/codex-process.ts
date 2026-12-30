@@ -130,23 +130,55 @@ export function parseProcessPathsJson(stdout: string): Map<number, string> {
   return pathByPid
 }
 
+const exePathByPidCache = new Map<number, { name: string; exePath: string }>()
+
 async function fillExePathsAsync(processes: CodexProcessInfo[]): Promise<CodexProcessInfo[]> {
-  if (processes.length === 0) return processes
-  const result = await runCommandAsync(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-Command',
-      "Get-CimInstance Win32_Process -Filter \"Name='codex.exe' OR Name='ChatGPT.exe' OR Name='codex-computer-use-swift.exe'\" | Select-Object ProcessId, ExecutablePath | ConvertTo-Json -Compress"
-    ],
-    6000
-  )
-  if (!result.ok) return processes
-  const pathByPid = parseProcessPathsJson(result.stdout)
-  if (pathByPid.size === 0) return processes
-  return processes.map((p) => ({ ...p, exePath: pathByPid.get(p.pid) ?? p.exePath }))
+  if (processes.length === 0) {
+    exePathByPidCache.clear()
+    return processes
+  }
+  const activePids = new Set(processes.map((p) => p.pid))
+  for (const pid of exePathByPidCache.keys()) {
+    if (!activePids.has(pid)) exePathByPidCache.delete(pid)
+  }
+
+  let hasUncached = false
+  for (const p of processes) {
+    const cached = exePathByPidCache.get(p.pid)
+    if (!cached || cached.name !== p.name.toLowerCase()) {
+      hasUncached = true
+      break
+    }
+  }
+
+  if (hasUncached) {
+    const result = await runCommandAsync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        "Get-CimInstance Win32_Process -Filter \"Name='codex.exe' OR Name='ChatGPT.exe' OR Name='codex-computer-use-swift.exe'\" | Select-Object ProcessId, ExecutablePath | ConvertTo-Json -Compress"
+      ],
+      6000
+    )
+    if (result.ok) {
+      const pathByPid = parseProcessPathsJson(result.stdout)
+      for (const p of processes) {
+        const lowerName = p.name.toLowerCase()
+        const resolved = pathByPid.get(p.pid) ?? ''
+        exePathByPidCache.set(p.pid, { name: lowerName, exePath: resolved })
+      }
+    }
+  }
+
+  return processes.map((p) => {
+    const cached = exePathByPidCache.get(p.pid)
+    return cached && cached.name === p.name.toLowerCase() && cached.exePath
+      ? { ...p, exePath: cached.exePath }
+      : p
+  })
 }
 
 async function listCodexProcessesUncached(): Promise<CodexProcessInfo[]> {
@@ -163,12 +195,13 @@ async function listCodexProcessesUncached(): Promise<CodexProcessInfo[]> {
 
 // 程序列表快取 + 單飛：renderer 每幾秒輪詢一次，合併併發請求並在 TTL 內直接回快取，
 // 避免重複 spawn tasklist/wmic 拖慢主進程。
-const LIST_CACHE_TTL_MS = 2000
+const LIST_CACHE_TTL_MS = 5000
 let listCache: { at: number; data: CodexProcessInfo[] } | null = null
 let listInFlight: Promise<CodexProcessInfo[]> | null = null
 
 function invalidateListCache(): void {
   listCache = null
+  exePathByPidCache.clear()
 }
 
 /** 目前執行中的 codex 程序（過濾非 Codex 相關的 ChatGPT 程序） */

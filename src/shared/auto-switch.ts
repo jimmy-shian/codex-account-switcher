@@ -3,17 +3,36 @@ import type { AutoSwitchSettings, SavedAccount } from './types'
 
 export const DEFAULT_AUTO_SWITCH_SETTINGS: AutoSwitchSettings = {
   enabled: false,
-  includeFree: false
+  includeFree: false,
+  preferFree: false,
+  priorityAccountId: null
+}
+
+function normalizePriorityAccountId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
 }
 
 export function normalizeAutoSwitchSettings(value: unknown): AutoSwitchSettings {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return { ...DEFAULT_AUTO_SWITCH_SETTINGS }
   }
-  const obj = value as { enabled?: unknown; includeFree?: unknown }
+  const obj = value as {
+    enabled?: unknown
+    includeFree?: unknown
+    preferFree?: unknown
+    priorityAccountId?: unknown
+  }
+  const includeFree =
+    typeof obj.includeFree === 'boolean' ? obj.includeFree : DEFAULT_AUTO_SWITCH_SETTINGS.includeFree
+  const preferFree =
+    includeFree && typeof obj.preferFree === 'boolean' ? obj.preferFree : false
   return {
     enabled: typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_AUTO_SWITCH_SETTINGS.enabled,
-    includeFree: typeof obj.includeFree === 'boolean' ? obj.includeFree : DEFAULT_AUTO_SWITCH_SETTINGS.includeFree
+    includeFree,
+    preferFree,
+    priorityAccountId: normalizePriorityAccountId(obj.priorityAccountId)
   }
 }
 
@@ -116,37 +135,65 @@ export function isAccountQuotaExhausted(account: SavedAccount): boolean {
   return remainings.some((value) => value <= 0)
 }
 
-export function pickNearestAvailableAccount(
+export function isAccountQuotaAvailable(account: SavedAccount): boolean {
+  if (isUnavailableStatus(account.status)) return false
+  const remainings = getWindowRemainings(account)
+  if (remainings.length === 0) return false
+  return Math.min(...remainings) > 0
+}
+
+export interface RankAvailableAccountsOptions {
+  nowSec?: number
+  excludeAccountIds?: ReadonlySet<string>
+  priorityAccountId?: string | null
+  preferFree?: boolean
+  onlyFree?: boolean
+}
+
+export function rankAvailableAccounts(
   accounts: SavedAccount[],
   activeAccountId: string | null,
   includeFree: boolean,
-  nowSec = Math.floor(Date.now() / 1000)
-): SavedAccount | null {
+  options?: RankAvailableAccountsOptions
+): SavedAccount[] {
+  const nowSec = options?.nowSec ?? Math.floor(Date.now() / 1000)
+  const excludeAccountIds = options?.excludeAccountIds
+  const priorityAccountId = normalizePriorityAccountId(options?.priorityAccountId)
+  const preferFree = Boolean(includeFree && options?.preferFree)
+  const onlyFree = Boolean(options?.onlyFree)
   const candidates: Array<{
     account: SavedAccount
     resetTs: number | null
     minRemaining: number
     isFree: boolean
+    isPriority: boolean
   }> = []
 
   for (const account of accounts) {
     if (activeAccountId && account.id === activeAccountId) continue
-    if (!isEligibleForAutoSwitch(account, includeFree)) continue
+    if (excludeAccountIds?.has(account.id)) continue
+    const isPriority = priorityAccountId !== null && account.id === priorityAccountId
+    const isFree = isFreePlanType(getEffectivePlanType(account))
+    if (onlyFree && !isFree) continue
+    if (!isPriority && !isEligibleForAutoSwitch(account, includeFree)) continue
+    if (isUnavailableStatus(account.status)) continue
     const remainings = getWindowRemainings(account)
     if (remainings.length === 0) continue
     const minRemaining = Math.min(...remainings)
     if (minRemaining <= 0) continue
     const detail = getNearestResetDetail(account.lastQuotaSnapshot, 'zh-CN', nowSec)
     const resetTs = detail.ts != null && !detail.isExpired && detail.ts > nowSec ? detail.ts : null
-    const isFree = isFreePlanType(getEffectivePlanType(account))
-    candidates.push({ account, resetTs, minRemaining, isFree })
+    candidates.push({ account, resetTs, minRemaining, isFree, isPriority })
   }
 
-  if (candidates.length === 0) return null
+  if (candidates.length === 0) return []
 
   candidates.sort((a, b) => {
-    const aTier = a.isFree ? 1 : 0
-    const bTier = b.isFree ? 1 : 0
+    const aPriority = a.isPriority ? 0 : 1
+    const bPriority = b.isPriority ? 0 : 1
+    if (aPriority !== bPriority) return aPriority - bPriority
+    const aTier = preferFree ? (a.isFree ? 0 : 1) : a.isFree ? 1 : 0
+    const bTier = preferFree ? (b.isFree ? 0 : 1) : b.isFree ? 1 : 0
     if (aTier !== bTier) return aTier - bTier
     if (a.resetTs != null && b.resetTs != null) {
       if (a.resetTs !== b.resetTs) return a.resetTs - b.resetTs
@@ -159,29 +206,64 @@ export function pickNearestAvailableAccount(
     return a.account.email.localeCompare(b.account.email)
   })
 
-  return candidates[0].account
+  return candidates.map((item) => item.account)
+}
+
+export function pickNearestAvailableAccount(
+  accounts: SavedAccount[],
+  activeAccountId: string | null,
+  includeFree: boolean,
+  nowSec = Math.floor(Date.now() / 1000)
+): SavedAccount | null {
+  return rankAvailableAccounts(accounts, activeAccountId, includeFree, { nowSec })[0] ?? null
 }
 
 export function resolveAutoSwitchTarget(
   accounts: SavedAccount[],
   activeAccountId: string | null,
   includeFree: boolean,
-  options?: { forceActiveExhausted?: boolean; nowSec?: number }
+  options?: {
+    forceActiveExhausted?: boolean
+    nowSec?: number
+    excludeAccountIds?: ReadonlySet<string>
+    priorityAccountId?: string | null
+    preferFree?: boolean
+  }
 ): SavedAccount | null {
   const active = activeAccountId ? accounts.find((item) => item.id === activeAccountId) : undefined
-  if (!active || !isAutoSwitchSourcePlan(active, includeFree)) return null
+  const priorityAccountId = normalizePriorityAccountId(options?.priorityAccountId)
+  const excludeAccountIds = options?.excludeAccountIds
   const forceActiveExhausted = Boolean(options?.forceActiveExhausted)
   const nowSec = options?.nowSec ?? Math.floor(Date.now() / 1000)
+  const preferFree = Boolean(includeFree && options?.preferFree)
 
-  if (isFreePlanType(getEffectivePlanType(active))) {
-    const paidTarget = pickNearestAvailableAccount(accounts, activeAccountId, false, nowSec)
-    if (paidTarget) return paidTarget
-    if (!forceActiveExhausted && !isAccountQuotaExhausted(active)) return null
-    return pickNearestAvailableAccount(accounts, activeAccountId, includeFree, nowSec)
+  if (priorityAccountId && priorityAccountId !== activeAccountId && !excludeAccountIds?.has(priorityAccountId)) {
+    const priorityAccount = accounts.find((item) => item.id === priorityAccountId)
+    if (priorityAccount && isAccountQuotaAvailable(priorityAccount)) {
+      return priorityAccount
+    }
+  }
+
+  const activeIsPriority = priorityAccountId !== null && active?.id === priorityAccountId
+  if (!active || (!activeIsPriority && !isAutoSwitchSourcePlan(active, includeFree))) return null
+
+  const rankOpts = { nowSec, excludeAccountIds, priorityAccountId, preferFree }
+  const activeIsFree = isFreePlanType(getEffectivePlanType(active))
+
+  if (!activeIsPriority) {
+    if (!preferFree && activeIsFree) {
+      const paidTarget = rankAvailableAccounts(accounts, activeAccountId, false, rankOpts)[0] ?? null
+      if (paidTarget) return paidTarget
+    }
+    if (preferFree && !activeIsFree) {
+      const freeTarget =
+        rankAvailableAccounts(accounts, activeAccountId, true, { ...rankOpts, onlyFree: true })[0] ?? null
+      if (freeTarget) return freeTarget
+    }
   }
 
   if (!forceActiveExhausted && !isAccountQuotaExhausted(active)) return null
-  return pickNearestAvailableAccount(accounts, activeAccountId, includeFree, nowSec)
+  return rankAvailableAccounts(accounts, activeAccountId, includeFree, rankOpts)[0] ?? null
 }
 
 export function collectDuePaidResetAccounts(
@@ -207,4 +289,89 @@ export function collectDuePaidResetAccounts(
     }
   }
   return due
+}
+
+export function collectDueResetAccounts(
+  accounts: SavedAccount[],
+  includeFree: boolean,
+  nowSec = Math.floor(Date.now() / 1000),
+  priorityAccountId: string | null = null
+): SavedAccount[] {
+  const normalizedPriorityId = normalizePriorityAccountId(priorityAccountId)
+  const due: SavedAccount[] = []
+  for (const account of accounts) {
+    const isPriority = normalizedPriorityId !== null && account.id === normalizedPriorityId
+    if (!isPriority && !includeFree && isFreePlanType(getEffectivePlanType(account))) continue
+    if (account.status === 'unauthorized' || account.status === 'snapshot_corrupt') continue
+    const display = getQuotaDisplayWindows(account.lastQuotaSnapshot, 'zh-CN')
+    const sevenDayBlocked =
+      display.sevenDay.provided &&
+      display.sevenDay.remaining != null &&
+      display.sevenDay.remaining <= 0 &&
+      (display.sevenDay.resetsAt == null || display.sevenDay.resetsAt > nowSec)
+    const fiveHourDue =
+      !sevenDayBlocked &&
+      display.fiveHour.provided &&
+      display.fiveHour.resetsAt != null &&
+      display.fiveHour.resetsAt <= nowSec &&
+      (display.fiveHour.remaining == null || display.fiveHour.remaining < 100 || account.status === 'no_quota')
+    const sevenDayDue =
+      display.sevenDay.provided &&
+      display.sevenDay.resetsAt != null &&
+      display.sevenDay.resetsAt <= nowSec &&
+      (display.sevenDay.remaining == null || display.sevenDay.remaining < 100 || account.status === 'no_quota')
+    if (fiveHourDue || sevenDayDue) {
+      due.push(account)
+    }
+  }
+  if (normalizedPriorityId) {
+    due.sort((a, b) => {
+      const ap = a.id === normalizedPriorityId ? 0 : 1
+      const bp = b.id === normalizedPriorityId ? 0 : 1
+      return ap - bp
+    })
+  }
+  return due
+}
+
+export function findNextDueResetSec(
+  accounts: SavedAccount[],
+  includeFree: boolean,
+  nowSec = Math.floor(Date.now() / 1000),
+  priorityAccountId: string | null = null
+): number | null {
+  const normalizedPriorityId = normalizePriorityAccountId(priorityAccountId)
+  let earliest: number | null = null
+
+  for (const account of accounts) {
+    const isPriority = normalizedPriorityId !== null && account.id === normalizedPriorityId
+    if (!isPriority && !includeFree && isFreePlanType(getEffectivePlanType(account))) continue
+    if (account.status === 'unauthorized' || account.status === 'snapshot_corrupt') continue
+    const display = getQuotaDisplayWindows(account.lastQuotaSnapshot, 'zh-CN')
+    const sevenDayBlocked =
+      display.sevenDay.provided &&
+      display.sevenDay.remaining != null &&
+      display.sevenDay.remaining <= 0 &&
+      (display.sevenDay.resetsAt == null || display.sevenDay.resetsAt > nowSec)
+
+    const pushIfFuture = (ts: number | null | undefined, needsRefresh: boolean) => {
+      if (!needsRefresh || ts == null || !Number.isFinite(ts)) return
+      const sec = ts > 1e12 ? Math.floor(ts / 1000) : Math.floor(ts)
+      if (sec <= nowSec) return
+      if (earliest == null || sec < earliest) earliest = sec
+    }
+
+    if (display.fiveHour.provided && !sevenDayBlocked) {
+      const needsRefresh =
+        display.fiveHour.remaining == null || display.fiveHour.remaining <= 0 || account.status === 'no_quota'
+      pushIfFuture(display.fiveHour.resetsAt, needsRefresh)
+    }
+    if (display.sevenDay.provided) {
+      const needsRefresh =
+        display.sevenDay.remaining == null || display.sevenDay.remaining <= 0 || account.status === 'no_quota'
+      pushIfFuture(display.sevenDay.resetsAt, needsRefresh)
+    }
+  }
+
+  return earliest
 }

@@ -52,6 +52,8 @@ interface SettingsFile {
   resetNotifyThresholdsMins?: number[]
   autoSwitchEnabled?: boolean
   autoSwitchIncludeFree?: boolean
+  autoSwitchPreferFree?: boolean
+  autoSwitchPriorityAccountId?: string | null
   autoWarmup5hEnabled?: boolean
   autoWarmupLastResetAt?: Record<string, number>
   autoWarmupCooldownUntil?: Record<string, number>
@@ -115,6 +117,14 @@ function writeSettings(patch: Partial<SettingsFile>): void {
       typeof current.autoSwitchIncludeFree === 'boolean'
         ? current.autoSwitchIncludeFree
         : DEFAULT_AUTO_SWITCH_SETTINGS.includeFree,
+    autoSwitchPreferFree:
+      current.autoSwitchIncludeFree === true && typeof current.autoSwitchPreferFree === 'boolean'
+        ? current.autoSwitchPreferFree
+        : DEFAULT_AUTO_SWITCH_SETTINGS.preferFree,
+    autoSwitchPriorityAccountId:
+      typeof current.autoSwitchPriorityAccountId === 'string' && current.autoSwitchPriorityAccountId.trim().length > 0
+        ? current.autoSwitchPriorityAccountId.trim()
+        : DEFAULT_AUTO_SWITCH_SETTINGS.priorityAccountId,
     autoWarmup5hEnabled:
       typeof current.autoWarmup5hEnabled === 'boolean'
         ? current.autoWarmup5hEnabled
@@ -278,19 +288,26 @@ export function getAutoSwitchSettings(): AutoSwitchSettings {
   const parsed = readSettings()
   return normalizeAutoSwitchSettings({
     enabled: parsed.autoSwitchEnabled,
-    includeFree: parsed.autoSwitchIncludeFree
+    includeFree: parsed.autoSwitchIncludeFree,
+    preferFree: parsed.autoSwitchPreferFree,
+    priorityAccountId: parsed.autoSwitchPriorityAccountId
   })
 }
 
 export function setAutoSwitchSettings(patch: Partial<AutoSwitchSettings>): AutoSwitchSettings {
   const current = getAutoSwitchSettings()
+  const includeFree = patch.includeFree ?? current.includeFree
   const next = normalizeAutoSwitchSettings({
     enabled: patch.enabled ?? current.enabled,
-    includeFree: patch.includeFree ?? current.includeFree
+    includeFree,
+    preferFree: includeFree ? (patch.preferFree ?? current.preferFree) : false,
+    priorityAccountId: patch.priorityAccountId !== undefined ? patch.priorityAccountId : current.priorityAccountId
   })
   writeSettings({
     autoSwitchEnabled: next.enabled,
-    autoSwitchIncludeFree: next.includeFree
+    autoSwitchIncludeFree: next.includeFree,
+    autoSwitchPreferFree: next.preferFree,
+    autoSwitchPriorityAccountId: next.priorityAccountId
   })
   return next
 }

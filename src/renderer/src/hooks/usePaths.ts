@@ -12,7 +12,7 @@ const EMPTY_PATHS: PathsSnapshot = {
 
 // 主進程已改為非阻塞 + 2s 快取；renderer 側再降頻到 8s，並在隱藏 / 最小化時暫停，
 // 避免縮小視窗期間仍不斷 spawn 子進程造成卡頓與白屏。
-const POLL_INTERVAL_MS = 8000
+const POLL_INTERVAL_MS = 15000
 
 function samePaths(a: PathsSnapshot, b: PathsSnapshot): boolean {
   return (
@@ -69,9 +69,14 @@ export function usePaths(): {
     }
   }, [])
 
-  const refreshRunning = useCallback(async () => {
+  const refreshRunning = useCallback(async (force = false) => {
     // 最小化 / 切到背景分頁時暫停輪詢，恢復後由 visibilitychange 立即補一次
-    if (typeof document !== 'undefined' && document.hidden) return
+    if (
+      typeof document !== 'undefined' &&
+      (document.hidden || (!force && typeof document.hasFocus === 'function' && !document.hasFocus()))
+    ) {
+      return
+    }
     if (runningInFlightRef.current) return
     runningInFlightRef.current = true
     try {
@@ -86,16 +91,16 @@ export function usePaths(): {
 
   useEffect(() => {
     void reloadPaths()
-    void refreshRunning()
+    void refreshRunning(true)
   }, [reloadPaths, refreshRunning])
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void refreshRunning()
+      void refreshRunning(false)
     }, POLL_INTERVAL_MS)
     // 從最小化還原 / 切回前景時立即補一次，避免顯示過期狀態；平時靠 interval 即可
     const onVisible = () => {
-      if (!document.hidden) void refreshRunning()
+      if (!document.hidden) void refreshRunning(true)
     }
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('focus', onVisible)

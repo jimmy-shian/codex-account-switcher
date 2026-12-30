@@ -64,6 +64,8 @@ export interface ResetNotificationSettings {
 export interface AutoSwitchSettings {
   enabled: boolean
   includeFree: boolean
+  preferFree: boolean
+  priorityAccountId: string | null
 }
 
 export interface AutoWarmupSettings {
